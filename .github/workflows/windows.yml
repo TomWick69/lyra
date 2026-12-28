@@ -12,12 +12,16 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256 # this repository's object format
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
   app:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256 # this repository's object format
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p lyra-app --bin Lyra --example fake_player
       - uses: actions/upload-artifact@v4
