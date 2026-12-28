@@ -98,6 +98,7 @@ fn player(ui: &mut Eui, cx: &mut Cx, kind: Player, icon: &'static str) {
         Some((t, false)) => (WAIT, format!("Paused on {t}.")),
         Some((t, true)) => {
             let lyrics = match &cx.model.state {
+                LyricState::Ready(from, _) if from == "Your file" => "Lyrics from your file.".into(),
                 LyricState::Ready(from, _) => format!("Lyrics from {from}."),
                 LyricState::Looking => "Looking for lyrics.".into(),
                 LyricState::Instrumental => "It is an instrumental.".into(),

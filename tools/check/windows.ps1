@@ -131,7 +131,10 @@ Start-Sleep 3
 Check 'a second Lyra steps aside' $second.HasExited
 $main = [W]::FindWindowW('LyraWindow', [NullString]::Value)
 Check 'and the first one shows its window' ([W]::IsWindowVisible($main))
+Check 'the lyrics go under it' (([W]::GetWindowLongW((Overlay), -20) -band 8) -eq 0 -and [W]::IsWindowVisible((Overlay)))
 Shot '7-window' | Out-Null
+Click ([int]($w*0.9)) ([int]($h*0.85)); Start-Sleep 1
+Check 'and back on top when another window is used' (([W]::GetWindowLongW((Overlay), -20) -band 8) -eq 8)
 Stop-Process -Id $app.Id -Force; Start-Sleep 1
 
 foreach ($p in 'styles', 'look', 'light', 'stage', 'settings') {

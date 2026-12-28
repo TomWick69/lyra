@@ -72,6 +72,18 @@ mod win {
         }
     }
 
+    /// Just beneath one window, and still above all the others.
+    pub fn tuck(w: &Window, under: &Window) {
+        if let (Some(h), Some(u)) = (hwnd(w), hwnd(under)) {
+            unsafe {
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+                // A window on top of all others cannot go under one that is not.
+                let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+                let _ = SetWindowPos(h, Some(u), 0, 0, 0, 0, flags);
+            }
+        }
+    }
+
     /// Shows or hides without touching focus.
     pub fn show(w: &Window, on: bool) {
         if let Some(h) = hwnd(w) {
@@ -303,6 +315,7 @@ mod other {
         let _ = w.set_cursor_hittest(!through);
     }
     pub fn raise(_: &Window) {}
+    pub fn tuck(_: &Window, _: &Window) {}
     pub fn show(w: &Window, on: bool) {
         w.set_visible(on);
     }

@@ -83,6 +83,7 @@ pub struct Ui {
     memory: Memory,
     scripts: Vec<usize>,
     visible: bool,
+    focused: bool,
     /// When it next needs drawing.
     pub next: Option<Instant>,
     pub keys_changed: bool,
@@ -176,6 +177,7 @@ impl Ui {
             },
             scripts: Vec::new(),
             visible: false,
+            focused: false,
             next: None,
             keys_changed: false,
             began: Instant::now(),
@@ -187,6 +189,10 @@ impl Ui {
     }
     pub fn visible(&self) -> bool {
         self.visible
+    }
+    /// In use: the overlay goes under it, so the lyrics do not cover the controls.
+    pub fn in_front(&self) -> Option<&Window> {
+        (self.visible && self.focused).then_some(&*self.window)
     }
     pub fn recording(&self) -> bool {
         self.visible && self.memory.recording.is_some()
@@ -202,6 +208,7 @@ impl Ui {
 
     pub fn hide(&mut self) {
         self.visible = false;
+        self.focused = false;
         self.memory.recording = None;
         self.window.set_visible(false);
         self.next = None;
@@ -216,6 +223,7 @@ impl Ui {
 
     pub fn event(&mut self, e: &WindowEvent) {
         match e {
+            WindowEvent::Focused(on) => self.focused = *on,
             WindowEvent::Resized(s) => self.target.resize(s.width, s.height),
             WindowEvent::DroppedFile(_) => self.memory.page = Page::Now,
             _ => {}

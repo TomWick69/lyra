@@ -380,7 +380,8 @@ mod tests {
 
     fn model() -> Model {
         let dir = std::env::temp_dir().join(format!("lyra-model-{}-{:?}", std::process::id(), std::thread::current().id()));
-        Model::new(dir, Arc::new(|| {}))
+        let store = Store { web: false, ..Store::new(&dir) };
+        Model { store: Arc::new(store), ..Model::new(dir, Arc::new(|| {})) }
     }
 
     fn playing(title: &str, position: f64, on: bool) -> Playing {

@@ -228,6 +228,17 @@ impl App {
         }
     }
 
+    /// Puts the overlays above everything, except Lyra's own window while it is used.
+    fn stack(&self) {
+        let under = self.ui.as_ref().and_then(|u| u.in_front()).filter(|_| self.stage.is_none());
+        for o in self.overlays.iter().filter(|o| o.shown) {
+            match under {
+                Some(w) => system::tuck(&o.window, w),
+                None => system::raise(&o.window),
+            }
+        }
+    }
+
     fn act(&mut self, a: Act, el: &ActiveEventLoop) {
         let step = |m: &Model, by: usize| (styles::index(&m.settings.style) + by) % STYLES.len();
         match a {
@@ -291,9 +302,9 @@ impl App {
             }
             for o in self.overlays.iter_mut().filter(|o| o.shown) {
                 o.settle();
-                // Other programs can come up above us; go back on top.
-                system::raise(&o.window);
             }
+            // Other programs can come up above us; go back on top.
+            self.stack();
         }
         // Shortcuts are let go while a new one is being typed.
         let recording = self.ui.as_ref().is_some_and(|u| u.recording());
@@ -487,6 +498,7 @@ impl App {
         let mut paced = false;
         let mut presented = false;
         let mut waiting = false;
+        let mut restack = false;
         let mut hz: f64 = 60.0;
         let mut frames: Vec<(usize, Vec<Quad>)> = Vec::new();
         for (i, o) in self.overlays.iter_mut().enumerate() {
@@ -503,6 +515,7 @@ impl App {
                 }
                 continue;
             }
+            restack |= !o.shown;
             o.show(true);
             let size = o.size();
             let scene = Scene {
@@ -562,6 +575,9 @@ impl App {
         }
         if toast.is_none() {
             self.toast = None;
+        }
+        if restack {
+            self.stack();
         }
         if !waiting {
             return None;
@@ -663,6 +679,9 @@ impl ApplicationHandler<Wake> for App {
             }
             if let Some(u) = &mut self.ui {
                 u.event(&e);
+            }
+            if let WindowEvent::Focused(_) = e {
+                self.stack();
             }
             self.next = Instant::now();
             return;

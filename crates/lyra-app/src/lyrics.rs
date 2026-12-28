@@ -30,11 +30,13 @@ pub struct Store {
     pub cache: PathBuf,
     /// Lyrics the listener added; these always win.
     pub own: PathBuf,
+    /// Ask lyric sites. Off in tests.
+    pub web: bool,
 }
 
 impl Store {
     pub fn new(data: &Path) -> Store {
-        Store { cache: data.join("cache"), own: data.join("lyrics") }
+        Store { cache: data.join("cache"), own: data.join("lyrics"), web: true }
     }
 
     fn own_file(&self, t: &Track) -> Option<PathBuf> {
@@ -86,6 +88,9 @@ impl Store {
     pub fn find(&self, t: &Track, word_sources: bool) -> Outcome {
         if let Some(l) = self.local(t).or_else(|| self.cached(t)) {
             return Outcome::Found(l);
+        }
+        if !self.web {
+            return Outcome::None;
         }
         let out = web(t, word_sources);
         if let Outcome::Found(l) = &out {

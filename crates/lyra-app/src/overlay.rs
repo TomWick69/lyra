@@ -115,9 +115,6 @@ impl Overlay {
         if self.shown != on {
             self.shown = on;
             system::show(&self.window, on);
-            if on {
-                system::raise(&self.window);
-            }
         }
     }
 
