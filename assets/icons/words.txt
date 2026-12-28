@@ -1,0 +1,194 @@
+# icon: words that show it. Inflections (-s, -ing, -ed, -in', 's) are handled in code.
+# A leading "/" on the icon draws it struck through.
+heart: love lover lovely loving beloved adore heart hearts amor corazon corazón dil pyaar pyar ishq mohabbat दिल प्यार इश्क़ इश्क
+heart-break: heartbreak heartbroken heartless breakup
+user: you your yours yourself ya you're you'll you've you'd u tu tum tera teri tere tujhe तू तुम तेरा तेरी तेरे
+users: we us our ours we're we'll we've together friend friends people everybody everyone somebody hum हम
+brain: head mind brain think thought thoughts thinking sense remember memory memories forget yaad याद
+/navigation-arrow: lost lose losing astray
+diamond: earring diamond diamonds jewel jewels jewelry gem ring rings bling
+bed: bed sleep sleeping asleep slept pillow sheets bedroom mattress neend नींद
+chat-centered: tell told say says said speak speaking spoke talk talking talked word words conversation whisper
+eye: eye eyes see seen saw look looking looked watch watching stare staring vision sight aankhein aankhen आँखें
+eye-slash: blind hide hiding hidden invisible unseen
+eye-closed: blink closed
+ear: hear heard hearing listen listening ear ears
+hand-palm: hand hands hold holding held palm touch touching touched
+hand-waving: hello hi hey bye goodbye wave waving
+hand-fist: fight fighting fist punch strong stronger strength power
+hands-praying: pray prayer praying prayers please hope amen bless blessed god lord dua khuda rab
+hands-clapping: clap clapping applause
+handshake: promise promises deal trust trusted
+hand-heart: care caring give giving gave given
+hand-peace: peace
+fire: fire burn burning burned burnt flame flames hot heat blaze lit fuego aag
+lightning: lightning electric electricity shock flash thunder energy bolt
+sun: sun sunshine sunlight summer sunny day days bright daylight sol
+sun-horizon: morning sunrise sunset dawn dusk horizon tomorrow subah
+moon: moon moonlight luna chaand chand चाँद
+moon-stars: night nights midnight tonight dark darkness evening noche raat रात
+star: star stars superstar famous fame taara taare
+shooting-star: wish wishes wishing
+sparkle: magic shine shining glitter sparkle glow glowing shimmer gold golden perfect
+planet: planet world universe space earth saturn duniya
+rocket-launch: rocket launch blast
+globe-hemisphere-west: global countries
+cloud: cloud clouds cloudy haze hazy
+cloud-rain: rain raining rainy storm stormy pour pouring lluvia baarish बारिश
+drop: tear tears cry crying cried water drip dripping wet blood bleed bleeding sweat aansoo
+snowflake: snow cold ice frozen freeze freezing winter chill
+wind: wind winds breeze blow blowing blown breath breathe breathing air hawa
+rainbow: rainbow rainbows colour color colours colors
+waves: wave waves ocean sea tide river swim swimming flood lake mar
+beach-ball: beach
+island: island paradise
+mountains: mountain mountains hill hills climb climbing high higher top
+tree: tree trees forest woods grow growing grew grown
+leaf: leaf leaves autumn fall
+flower-lotus: bloom blooming lotus
+flower-tulip: flower flowers rose roses garden petal petals gulaab phool
+plant: seed seeds roots root
+paw-print: animal wild beast wolf wolves tiger lion bear
+bird: bird birds dove sing singing song songs sang sung
+butterfly: butterfly butterflies
+cat: cat kitty kitten
+dog: dog dogs puppy
+horse: horse horses
+fish: fish
+bug: bug bugs
+skull: dead death die dying died kill killing killer deadly poison grave
+ghost: ghost ghosts haunt haunted haunting spirit soul souls
+smiley: smile smiling smiled happy happiness joy glad laugh laughing laughed fun
+smiley-sad: sad sadness blue sorrow lonely alone lonesome upset
+smiley-angry: angry anger mad rage hate hating hated furious
+smiley-nervous: scared afraid fear fears nervous anxious worry worried panic
+smiley-wink: wink flirt tease
+smiley-x-eyes: drunk wasted dizzy
+smiley-melting: melt melting
+mask-happy: mask pretend pretending fake act
+clock: time times clock hour hours minute minutes second seconds moment moments late waqt
+hourglass: wait waiting waited patience slow slowly slowing
+timer: hurry quick quickly rush
+calendar-blank: monday tuesday wednesday thursday friday saturday sunday week weekend month january february march april june july august september october november december today date
+clock-counter-clockwise: yesterday past ago again back before rewind
+infinity: forever always eternal eternity infinite endless never-ending hamesha
+house: home house homes ghar casa
+door-open: door doors leave leaving left exit open opened
+key: key keys unlock
+lock: lock locked safe secret secrets
+map-pin: place here somewhere where stay staying town
+map-trifold: map lead leads
+road-horizon: road roads street streets highway path way ways journey raasta
+car: car cars drive driving drove ride riding wheel cadillac benz
+airplane-tilt: plane fly flying flew fly away flight jet wings
+train: train trains station
+boat: boat ship sail sailing
+bicycle: bike bicycle
+footprints: walk walking walked step steps follow following footsteps
+person-simple-run: run running ran runaway chase chasing chased
+person-arms-spread: dance dancing danced dancer dancefloor free freedom body nacho
+person-simple-throw: throw throwing threw
+arrow-fat-down: down low under below falling fell fallen drown drowning
+arrow-fat-up: up rise rising above
+x-circle: no wrong stop stopped quit
+prohibit: never none nothing don't can't won't nobody
+check-circle: yes right yeah true truth okay ok
+question: why what who how question questions wonder wondering
+warning: danger dangerous trouble warning careful
+bomb: bomb boom explode exploding
+crown: king queen crown royal
+sword: sword war battle
+shield: shield protect
+target: aim shot shots shoot shooting bullet gun
+trophy: win winning won winner champion victory
+flag-checkered: finish finished end ending over
+gift: gift present birthday surprise
+balloon: party parties celebrate celebration
+confetti: hooray
+martini: drink drinks drinking drank cocktail vodka tequila gin
+wine: wine champagne toast
+beer-bottle: beer bottle bottles
+coffee: coffee tea cup morning-coffee
+pint-glass: glass bar whiskey
+pill: pill pills drug drugs medicine cure
+cigarette: smoke smoking cigarette cigarettes
+fork-knife: eat eating hungry hunger dinner food
+cookie: sugar honey sweet sweeter candy cookie
+cherries: cherry cherries fruit
+orange: orange lemon
+music-notes: music melody sound sounds rhythm tune harmony
+speaker-high: loud louder noise volume bass
+speaker-slash: quiet silent silence hush
+guitar: guitar strings
+microphone-stage: sing-along stage mic microphone show
+vinyl-record: record records vinyl dj
+radio: radio
+disco-ball: disco club
+headphones: headphones
+phone: phone call calling called telephone ring-ring
+device-mobile: text texting texts message messages
+envelope: letter letters mail
+camera: camera picture pictures photo photos photograph
+television: tv television movie movies screen
+film-slate: film scene drama
+book-open: book books story stories read reading chapter page
+pencil-simple: write writing wrote written draw drawing
+paint-brush: paint painting painted art
+money: money cash dollar dollars rich paid pay paying bills paisa
+coins: coin coins change penny
+credit-card: buy bought spend spending
+briefcase: work working job
+crown-simple: princess prince
+dress: dress skirt
+high-heel: heels heel
+sneaker: shoe shoes sneakers boots
+sunglasses: cool sunglasses
+t-shirt: shirt clothes
+handbag: bag
+baby: baby babe child children kid kids bebe bebé
+gender-female: girl girls woman women lady
+gender-male: boy boys man men guy
+person-simple: body bodies skin bones
+bone: bone
+anchor: anchor stuck
+link: chain chains bound tied
+link-break: break breaking broke broken apart
+puzzle-piece: puzzle pieces piece
+magnet: magnet attraction pull pulling
+compass: compass find finding found search searching
+magnifying-glass: seek
+lightbulb: light lights idea
+lamp: lamp neon
+campfire: camp
+flashlight: torch
+umbrella: umbrella
+spiral: spin spinning crazy insane around round circles circle twisted
+tornado: tornado hurricane chaos
+heartbeat: alive live living life beat beating pulse heartbeat zindagi जान jaan
+bandaids: heal healing hurt hurts hurting pain pains scar scars wound wounds dard
+steps: stairs stairway
+buildings: city cities downtown building york skyline shehar
+church: church heaven holy altar angel angels
+baseball-cap: hat
+basketball: ball basketball
+dice-five: luck lucky chance gamble bet
+game-controller: game games play playing played player
+cards: cards
+ticket: ticket
+suitcase-rolling: travel suitcase baggage
+globe: worldwide
+alarm: wake waking woke awake
+eyes: jealous envy
+eyeglasses: glasses
+number-one: first one
+number-two: two both second-one
+number-three: three
+hand-pointing: point pointing choose
+arrows-left-right: between
+wall: wall walls
+bridge: bridge
+tent: tent
+wrench: fix fixing fixed
+scissors: cut cuts cutting
+knife: knife knives stab
+paper-plane-tilt: send sending sent

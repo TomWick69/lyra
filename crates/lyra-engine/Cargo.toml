@@ -1,0 +1,19 @@
+[package]
+name = "lyra-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lyra-core = { path = "../lyra-core" }
+wgpu = "30"
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.30"
+half = "2"
+rustybuzz = "0.20"
+fontdb = "0.23"
+svgtypes = "0.15"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[dev-dependencies]
+pollster = "0.4"

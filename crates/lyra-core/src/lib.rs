@@ -1,0 +1,18 @@
+//! Everything about Lyra that has no pixels and no operating system in it.
+
+pub mod clock;
+pub mod demo;
+pub mod icons;
+pub mod matcher;
+pub mod model;
+pub mod palette;
+pub mod parse;
+pub mod prepare;
+pub mod settings;
+pub mod timing;
+
+pub use clock::PlaybackClock;
+pub use model::{Line, Lyrics, Sync, Track, Word};
+pub use palette::{Rgb, Theme};
+pub use prepare::{Phrase, Song};
+pub use settings::Settings;

@@ -1,0 +1,125 @@
+//! Renders frames without a window:
+//!   preview <style|all> <out dir> <from> <to> <fps> [WxH] [lyrics file] [flags]
+//! flags: light, shutter (average 5 frames, as a phone camera would), bg=RRGGBB, title=..., font=..., backdrop
+
+use lyra_core::{demo, parse, Rgb, Settings, Song, Theme, Track};
+use lyra_engine::light::{self, Runner};
+use lyra_engine::*;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (style, out) = (&args[0], std::path::PathBuf::from(&args[1]));
+    let num = |i: usize, d: f64| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
+    let (from, to, fps) = (num(2, 0.0), num(3, 4.0), num(4, 24.0));
+    let (w, h) = args
+        .get(5)
+        .and_then(|s| s.split_once('x'))
+        .map_or((960, 600), |(a, b)| (a.parse().unwrap(), b.parse::<u32>().unwrap()));
+    let flag = |f: &str| args.iter().any(|a| a == f);
+    let opt = |k: &str| args.iter().find_map(|a| a.strip_prefix(k).and_then(|a| a.strip_prefix('=')));
+    std::fs::create_dir_all(&out).unwrap();
+
+    let mut track = demo::track();
+    let mut lyrics = demo::lyrics();
+    let mut theme = Theme::from_cover(&demo::cover(64));
+    if let Some(text) = args.get(6).and_then(|p| std::fs::read_to_string(p).ok()) {
+        lyrics = parse::parse_any(&text, "file").unwrap();
+        track = Track { title: opt("title").unwrap_or("").into(), ..Default::default() };
+        theme = Theme::default();
+    }
+    let song = Song::new(&track, &lyrics);
+
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("a GPU or llvmpipe");
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let mut gpu = Gpu::new(device, queue);
+    gpu.set_cover(&demo::cover(gpu::COVER as usize), gpu::COVER);
+    let mut text = Text::new();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let mut slot = gpu::Slot::default();
+    let bg = opt("bg").map_or(Rgb(0.0, 0.0, 0.0), |h| Rgb::hex(u32::from_str_radix(h, 16).unwrap()));
+    let clear = wgpu::Color { r: bg.0 as f64, g: bg.1 as f64, b: bg.2 as f64, a: 1.0 };
+
+    let which: Vec<usize> = if style == "all" { (0..STYLES.len()).collect() } else { vec![styles::index(style)] };
+    for s in which {
+        let settings = Settings { font: opt("font").unwrap_or("sans").into(), ..Default::default() };
+        let mut look = Look::new(&settings, theme);
+        look.style = s;
+        look.shadow = if opt("bg").is_some() { 0.35 } else { 0.0 };
+        let (sub, open) = if flag("shutter") { (5, 5.0) } else { (1, 1.0) };
+        if flag("shutter") {
+            look.motion_blur = false;
+        }
+        let mut run = Runner::default();
+        let lsettings = lyra_core::settings::Light { motion: lyra_core::settings::LightMotion::Flow, ..Default::default() };
+        let frames = ((to - from) * fps).round() as usize;
+        let started = std::time::Instant::now();
+        let mut most = 0;
+        for i in 0..frames {
+            let mut sum = vec![0u32; (w * h * 4) as usize];
+            for k in 0..sub {
+                let t = from + (i as f64 + k as f64 / open) / fps;
+                let m = frame::Moment { t, wall: t, size: (w as f32, h as f32), clock: "1:32".into(), ..Default::default() };
+                let mut quads = Vec::new();
+                if flag("backdrop") {
+                    let mut c = Canvas::new(&mut text, glam::vec2(w as f32, h as f32));
+                    frame::backdrop(&mut c, 0.55);
+                    quads.extend(c.finish().quads);
+                }
+                quads.extend(Director::draw(&mut text, &song, &look, &m, 1.0));
+                if flag("light") {
+                    run.step((1.0 / fps / open) as f32, &lsettings, 0.0);
+                    let mut c = Canvas::new(&mut text, glam::vec2(w as f32, h as f32));
+                    light::draw(&mut c, &lsettings, &theme, &run, 0.0, 1.0);
+                    quads.extend(c.finish().quads);
+                }
+                most = most.max(quads.len());
+                gpu.upload(&mut text);
+                gpu.prepare(&mut slot, (w as f32, h as f32), t as f32, &quads);
+                gpu.render(&view, format, &slot, clear);
+                for (s, v) in sum.iter_mut().zip(read(&gpu, &target, w, h)) {
+                    *s += v as u32;
+                }
+            }
+            let px: Vec<u8> = sum.into_iter().map(|v| (v / sub as u32) as u8).collect();
+            let name = out.join(format!("{}_{i:04}.png", STYLES[s].id));
+            image::save_buffer(name, &px, w, h, image::ColorType::Rgba8).unwrap();
+        }
+        println!("{}: {frames} frames, {most} quads, {:.0} ms each", STYLES[s].id, started.elapsed().as_secs_f64() * 1000.0 / frames.max(1) as f64);
+    }
+}
+
+fn read(gpu: &Gpu, tex: &wgpu::Texture, w: u32, h: u32) -> Vec<u8> {
+    let row = (w * 4).next_multiple_of(256);
+    let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: (row * h) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) },
+        },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    gpu.queue.submit([enc.finish()]);
+    buf.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let data = buf.slice(..).get_mapped_range().unwrap();
+    data.chunks(row as usize).flat_map(|r| r[..(w * 4) as usize].to_vec()).collect()
+}

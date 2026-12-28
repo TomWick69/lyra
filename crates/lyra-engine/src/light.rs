@@ -1,0 +1,68 @@
+//! The glow around the edge of the screen.
+
+use crate::canvas::{Canvas, Quad, LIGHT};
+use glam::{vec2, Vec2};
+use lyra_core::settings::{Light, LightColors, LightMotion};
+use lyra_core::{Rgb, Theme};
+
+/// Share of the edge the travelling band covers.
+const SPAN: f32 = 0.74;
+
+/// Moves with the music, so it needs a memory.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Runner {
+    pub phase: f32,
+    pub level: f32,
+    pub time: f32,
+}
+
+impl Runner {
+    /// `level` is how loud the beat is now, 0 to 1.
+    pub fn step(&mut self, dt: f32, light: &Light, level: f32) {
+        let dt = dt.clamp(0.0, 0.1);
+        let level = if light.motion == LightMotion::MusicSync { level } else { 0.0 };
+        // Up at once, down gently.
+        let k = if level > self.level { 28.0 } else { 5.0 };
+        self.level += (level - self.level) * (1.0 - (-k * dt).exp());
+        // Half speed is once around every 2.2 seconds.
+        let turns = (light.speed * 2.0).powi(2).clamp(0.05, 4.0) / 2.2;
+        self.phase = (self.phase + dt * turns * (1.0 + 0.5 * self.level)).fract();
+        self.time = (self.time + dt * (0.6 + light.speed)) % 3600.0;
+    }
+}
+
+pub fn draw(c: &mut Canvas, light: &Light, theme: &Theme, run: &Runner, bottom_inset: f32, alpha: f32) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let (a, b): (Rgb, Rgb) = match light.colors {
+        LightColors::Cover => (theme.light_a, theme.light_b),
+        LightColors::One => (light.color_a, light.color_a),
+        LightColors::Two => (light.color_a, light.color_b),
+    };
+    let size = vec2(c.size.x, c.size.y - if light.avoid_taskbar { bottom_inset } else { 0.0 });
+    let unit = size.min_element() / 100.0;
+    let thick = unit * crate::ease::lerp(0.25, 3.2, light.thickness);
+    let glow = unit * light.glow * 7.0;
+    let reach = (thick * 3.2 + glow * 2.8).min(size.min_element() * 0.5);
+    let q = |lo: Vec2, hi: Vec2| Quad {
+        p: [[0.0; 4]; 4],
+        uv: [lo.x, lo.y, hi.x, hi.y],
+        color: a.a(light.brightness * alpha),
+        color2: b.a(1.0),
+        a: [thick, glow, run.phase, SPAN],
+        b: [run.level, (light.motion == LightMotion::Still) as u8 as f32, run.time, 0.0],
+        motion: size.to_array(),
+        blur: 0.0,
+        kind: LIGHT,
+    };
+    c.scope(usize::MAX - 9);
+    for (lo, hi) in [
+        (vec2(0.0, 0.0), vec2(size.x, reach)),
+        (vec2(0.0, size.y - reach), size),
+        (vec2(0.0, reach), vec2(reach, size.y - reach)),
+        (vec2(size.x - reach, reach), vec2(size.x, size.y - reach)),
+    ] {
+        c.raw(q(lo, hi), lo, hi);
+    }
+}

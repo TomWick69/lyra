@@ -1,0 +1,404 @@
+//! Readers for the lyric formats Lyra meets: LRC, word-timed LRC, TTML and YRC.
+
+use crate::model::{Line, Lyrics, Sync, Word};
+use crate::timing;
+
+/// Reads any supported format, judged by its content.
+pub fn parse_any(text: &str, source: &str) -> Option<Lyrics> {
+    let text = text.trim_start_matches('\u{feff}').trim();
+    if text.is_empty() {
+        return None;
+    }
+    if text.starts_with('<') {
+        return parse_ttml(text, source);
+    }
+    let is_yrc = |l: &str| yrc_header(l.trim()).is_some_and(|(_, _, rest)| rest.starts_with('('));
+    if text.lines().any(is_yrc) {
+        return parse_yrc(text, source);
+    }
+    parse_lrc(text, source)
+}
+
+/// `[mm:ss.xx]` lines, with optional `<mm:ss.xx>` word stamps.
+pub fn parse_lrc(text: &str, source: &str) -> Option<Lyrics> {
+    let mut offset = 0.0;
+    let mut raw: Vec<(f64, String)> = Vec::new();
+    for line in text.lines() {
+        let mut rest = line.trim();
+        let mut stamps = Vec::new();
+        while let Some(inner) = rest.strip_prefix('[') {
+            let Some(close) = inner.find(']') else { break };
+            let tag = &inner[..close];
+            if let Some(t) = timestamp(tag) {
+                stamps.push(t);
+            } else if let Some(ms) = tag.strip_prefix("offset:") {
+                // A positive LRC offset means the lyrics should come sooner.
+                offset = ms.trim().parse::<f64>().unwrap_or(0.0) / 1000.0;
+            } else if stamps.is_empty() {
+                break;
+            }
+            rest = inner[close + 1..].trim_start();
+        }
+        for t in stamps {
+            raw.push((t, rest.to_string()));
+        }
+    }
+    if raw.is_empty() {
+        return None;
+    }
+    raw.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut word_timed = false;
+    let mut lines: Vec<Line> = Vec::new();
+    for i in 0..raw.len() {
+        let (t, body) = &raw[i];
+        // Two lines on one stamp are a line and its translation: keep the first.
+        if i > 0 && (raw[i - 1].0 - t).abs() < 0.001 && !raw[i - 1].1.is_empty() {
+            continue;
+        }
+        let start = (t - offset).max(0.0);
+        let next = raw[i + 1..].iter().find(|n| n.0 > t + 0.001).map(|n| (n.0 - offset).max(0.0));
+        if body.trim().is_empty() || is_credit(body, start) {
+            continue;
+        }
+        let line = match stamped_words(body, start, offset, next) {
+            Some(words) => {
+                word_timed = true;
+                Line { start, end: words.last().unwrap().end, words, other_voice: false }
+            }
+            None => timing::estimate_line(body, start, next),
+        };
+        if !line.words.is_empty() {
+            lines.push(line);
+        }
+    }
+    finish(lines, if word_timed { Sync::Word } else { Sync::Line }, source)
+}
+
+fn stamped_words(body: &str, start: f64, offset: f64, next: Option<f64>) -> Option<Vec<Word>> {
+    if !body.contains('<') {
+        return None;
+    }
+    // Pieces of text, each with the stamp in front of it.
+    let mut pieces: Vec<(f64, String)> = vec![(start, String::new())];
+    let mut rest = body;
+    let mut found = false;
+    while let Some(open) = rest.find('<') {
+        let Some(close) = rest[open..].find('>') else { break };
+        if let Some(t) = timestamp(&rest[open + 1..open + close]) {
+            found = true;
+            pieces.last_mut().unwrap().1.push_str(&rest[..open]);
+            pieces.push(((t - offset).max(0.0), String::new()));
+        } else {
+            pieces.last_mut().unwrap().1.push_str(&rest[..open + close + 1]);
+        }
+        rest = &rest[open + close + 1..];
+    }
+    if !found {
+        return None;
+    }
+    pieces.last_mut().unwrap().1.push_str(rest);
+    let mut tokens = Vec::new();
+    for i in 0..pieces.len() {
+        if pieces[i].1.trim().is_empty() {
+            // A space alone still separates words.
+            if !pieces[i].1.is_empty() {
+                if let Some((_, _, text)) = tokens.last_mut() {
+                    let text: &mut String = text;
+                    text.push(' ');
+                }
+            }
+            continue;
+        }
+        let end = pieces.get(i + 1).map(|p| p.0).or(next).unwrap_or(pieces[i].0 + 0.6);
+        tokens.push((pieces[i].0, end.min(pieces[i].0 + 4.0), pieces[i].1.clone()));
+    }
+    let words = join_syllables(tokens);
+    (!words.is_empty()).then_some(words)
+}
+
+/// NetEase word lyrics: `[start,length](start,length,0)word (start,length,0)word`.
+pub fn parse_yrc(text: &str, source: &str) -> Option<Lyrics> {
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let Some((start, len, mut rest)) = yrc_header(line.trim()) else { continue };
+        let mut tokens = Vec::new();
+        while let Some(open) = rest.strip_prefix('(') {
+            let Some(close) = open.find(')') else { break };
+            let nums: Vec<f64> = open[..close].split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            let after = &open[close + 1..];
+            if nums.len() < 2 {
+                break;
+            }
+            // The words themselves may hold brackets, so look for the next real stamp.
+            let end = after
+                .char_indices()
+                .filter(|(_, c)| *c == '(')
+                .map(|(i, _)| i)
+                .find(|&i| {
+                    after[i + 1..].split_once(')').is_some_and(|(inside, _)| {
+                        inside.split(',').count() == 3
+                            && inside.split(',').all(|n| n.trim().parse::<i64>().is_ok())
+                    })
+                })
+                .unwrap_or(after.len());
+            tokens.push((nums[0] / 1000.0, (nums[0] + nums[1]) / 1000.0, after[..end].to_string()));
+            rest = &after[end..];
+        }
+        let words = join_syllables(tokens);
+        let line = Line { start, end: start + len, words, other_voice: false };
+        if !line.words.is_empty() && !is_credit(&line.text(), start) {
+            lines.push(line);
+        }
+    }
+    finish(lines, Sync::Word, source)
+}
+
+fn yrc_header(line: &str) -> Option<(f64, f64, &str)> {
+    let (head, rest) = line.strip_prefix('[')?.split_once(']')?;
+    let (a, b) = head.split_once(',')?;
+    Some((a.trim().parse::<f64>().ok()? / 1000.0, b.trim().parse::<f64>().ok()? / 1000.0, rest))
+}
+
+/// TTML, as Apple Music and most word-timing tools write it.
+pub fn parse_ttml(text: &str, source: &str) -> Option<Lyrics> {
+    let doc = roxmltree::Document::parse(text).ok()?;
+    let attr = |n: roxmltree::Node, name: &str| -> Option<String> {
+        n.attributes().find(|a| a.name() == name).map(|a| a.value().to_string())
+    };
+    let mut word_timed = false;
+    let mut first_agent: Option<String> = None;
+    let mut lines = Vec::new();
+    for p in doc.descendants().filter(|n| n.has_tag_name_local("p")) {
+        let Some(start) = attr(p, "begin").and_then(|t| timestamp(&t)) else { continue };
+        let end = attr(p, "end").and_then(|t| timestamp(&t)).unwrap_or(start + 3.0);
+        let agent = attr(p, "agent");
+        if first_agent.is_none() {
+            first_agent = agent.clone();
+        }
+        let mut tokens: Vec<(f64, f64, String)> = Vec::new();
+        for child in p.children() {
+            if child.is_text() {
+                let t = child.text().unwrap_or("");
+                if let Some(last) = tokens.last_mut() {
+                    if t.starts_with(char::is_whitespace) {
+                        last.2.push(' ');
+                    }
+                }
+                continue;
+            }
+            // Translations, romanisation and backing vocals are not the sung line.
+            if attr(child, "role").is_some() {
+                continue;
+            }
+            let Some(b) = attr(child, "begin").and_then(|t| timestamp(&t)) else { continue };
+            let e = attr(child, "end").and_then(|t| timestamp(&t)).unwrap_or(b + 0.4);
+            tokens.push((b, e, child.text().unwrap_or("").to_string()));
+        }
+        let mut line = if tokens.is_empty() {
+            let t: String = p.descendants().filter_map(|n| n.is_text().then(|| n.text()).flatten()).collect();
+            timing::estimate_line(&t, start, Some(end))
+        } else {
+            word_timed = true;
+            Line { start, end, words: join_syllables(tokens), other_voice: false }
+        };
+        line.other_voice = agent.is_some() && agent != first_agent;
+        if !line.words.is_empty() {
+            lines.push(line);
+        }
+    }
+    finish(lines, if word_timed { Sync::Word } else { Sync::Line }, source)
+}
+
+trait LocalName {
+    fn has_tag_name_local(&self, name: &str) -> bool;
+}
+impl LocalName for roxmltree::Node<'_, '_> {
+    fn has_tag_name_local(&self, name: &str) -> bool {
+        self.is_element() && self.tag_name().name() == name
+    }
+}
+
+/// Lyrics without times, spread over the song so there is still something to follow.
+pub fn from_plain(text: &str, duration: f64, source: &str) -> Option<Lyrics> {
+    let body: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if body.is_empty() || duration < 20.0 {
+        return None;
+    }
+    let weight = |l: &str| l.chars().count().max(8) as f64;
+    let total: f64 = body.iter().map(|l| weight(l)).sum();
+    let (from, span) = (duration * 0.06, duration * 0.86);
+    let mut t = from;
+    let mut lines = Vec::new();
+    for l in body {
+        let len = weight(l) / total * span;
+        lines.push(timing::estimate_line(l, t, Some(t + len)));
+        t += len;
+    }
+    finish(lines, Sync::Plain, source)
+}
+
+/// Joins timed syllables into words: a piece that does not end in a space
+/// belongs to the piece after it, except in scripts that do not use spaces.
+fn join_syllables(tokens: Vec<(f64, f64, String)>) -> Vec<Word> {
+    let mut words: Vec<Word> = Vec::new();
+    let mut open = false;
+    for (start, end, text) in tokens {
+        let end = end.max(start + 0.02);
+        let ends_word = text.ends_with(char::is_whitespace);
+        if text.starts_with(char::is_whitespace) {
+            open = false;
+            if let Some(w) = words.last_mut() {
+                w.space_after = true;
+            }
+        }
+        // One stamp can cover several words.
+        let parts: Vec<&str> = text.split_whitespace().collect();
+        let n = parts.len();
+        for (i, part) in parts.iter().enumerate() {
+            let (a, b) = (
+                start + (end - start) * i as f64 / n as f64,
+                start + (end - start) * (i + 1) as f64 / n as f64,
+            );
+            let unspaced = part.chars().any(timing::is_unspaced);
+            match words.last_mut() {
+                Some(w) if open && !unspaced && !w.text.chars().any(timing::is_unspaced) => {
+                    w.text.push_str(part);
+                    w.end = b;
+                    w.space_after = i + 1 < n || ends_word;
+                }
+                _ => words.push(Word {
+                    text: part.to_string(),
+                    start: a,
+                    end: b,
+                    space_after: i + 1 < n || ends_word,
+                }),
+            }
+            open = i + 1 == n && !ends_word;
+        }
+    }
+    words
+}
+
+fn finish(mut lines: Vec<Line>, sync: Sync, source: &str) -> Option<Lyrics> {
+    lines.sort_by(|a, b| a.start.total_cmp(&b.start));
+    for line in &mut lines {
+        if let (Some(first), Some(last)) = (line.words.first(), line.words.last()) {
+            line.start = first.start;
+            line.end = last.end.max(line.start + 0.1);
+        }
+    }
+    (!lines.is_empty()).then(|| Lyrics { lines, sync, source: source.to_string() })
+}
+
+/// `mm:ss.xx`, `h:mm:ss.xxx`, `ss.xx`, `12.3s` or `1500ms`, in seconds.
+fn timestamp(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if !s.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    if let Some(ms) = s.strip_suffix("ms") {
+        return ms.parse::<f64>().ok().map(|v| v / 1000.0);
+    }
+    let s = s.strip_suffix('s').unwrap_or(s);
+    let mut parts: Vec<&str> = s.split(':').collect();
+    // Some files write mm:ss:xx.
+    let mut extra = 0.0;
+    if parts.len() == 3 && !parts[2].contains('.') && parts[0].len() == 2 && parts[2].len() == 2 {
+        extra = parts.pop()?.parse::<f64>().ok()? / 100.0;
+    }
+    let mut total = 0.0;
+    for p in parts {
+        total = total * 60.0 + p.parse::<f64>().ok().filter(|v| v.is_finite())?;
+    }
+    Some(total + extra)
+}
+
+/// "Written by: ..." and its Chinese forms, which open many files.
+fn is_credit(text: &str, start: f64) -> bool {
+    let t = text.trim().to_lowercase();
+    const CJK: [&str; 16] = [
+        "作词", "作曲", "编曲", "制作", "混音", "母带", "录音", "监制", "出品", "吉他", "贝斯", "鼓",
+        "和声", "作詞", "編曲", "发行",
+    ];
+    const LATIN: [&str; 12] = [
+        "written by", "produced by", "composed by", "lyrics by", "music by", "lyricist", "composer",
+        "producer", "arranged by", "mixed by", "mastered by", "mixing engineer",
+    ];
+    let colon = t.contains(':') || t.contains('：');
+    (colon && CJK.iter().any(|k| t.starts_with(k)))
+        || (colon || start < 1.0) && LATIN.iter().any(|k| t.starts_with(k))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lrc_reads_stamps_offset_repeats_and_translation() {
+        let l = parse_lrc(
+            "[ar:Someone]\n[offset:+500]\n[00:10.50]paper boats\n[00:10.50]translated\n[00:14.00][00:20.00]float on\n[00:24.00]\n",
+            "t",
+        )
+        .unwrap();
+        let texts: Vec<_> = l.lines.iter().map(Line::text).collect();
+        assert_eq!(texts, ["paper boats", "float on", "float on"]);
+        assert!((l.lines[0].start - 10.0).abs() < 1e-6);
+        assert_eq!(l.sync, Sync::Line);
+        // The empty stamp ends the last line.
+        assert!(l.lines[2].end <= 23.5 + 1e-6);
+    }
+
+    #[test]
+    fn lrc_word_stamps() {
+        let l = parse_lrc("[00:01.00]<00:01.00>paper <00:01.50>boats <00:02.25>\n[00:05.00]x", "t").unwrap();
+        assert_eq!(l.sync, Sync::Word);
+        let w = &l.lines[0].words;
+        assert_eq!((w[0].text.as_str(), w[1].text.as_str()), ("paper", "boats"));
+        assert!((w[1].start - 1.5).abs() < 1e-6 && (w[1].end - 2.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn yrc_joins_syllables_and_drops_credits() {
+        let y = "{\"t\":0,\"c\":[{\"tx\":\"x\"}]}\n[0,900](0,900,0)作词: someone\n[1000,2000](1000,300,0)pa(1300,200,0)per (1500,500,0)boats (2000,400,0)(hey)";
+        let l = parse_any(y, "t").unwrap();
+        assert_eq!(l.lines.len(), 1);
+        assert_eq!(l.lines[0].text(), "paper boats (hey)");
+        assert!((l.lines[0].words[0].end - 1.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn yrc_keeps_chinese_characters_apart() {
+        let l = parse_any("[1000,900](1000,300,0)月(1300,300,0)亮", "t").unwrap();
+        assert_eq!(l.lines[0].words.len(), 2);
+        assert_eq!(l.lines[0].text(), "月亮");
+    }
+
+    #[test]
+    fn ttml_words_voices_and_skipped_roles() {
+        let x = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>
+        <p begin="1.0" end="3.0" ttm:agent="v1"><span begin="1.0" end="1.3">pa</span><span begin="1.3" end="1.5">per</span> <span begin="1.5" end="2.0">boats</span><span ttm:role="x-translation">nope</span></p>
+        <p begin="0:04.0" end="0:05.0" ttm:agent="v2">plain line</p></div></body></tt>"#;
+        let l = parse_any(x, "t").unwrap();
+        assert_eq!(l.lines[0].text(), "paper boats");
+        assert!(!l.lines[0].other_voice && l.lines[1].other_voice);
+        assert_eq!(l.lines[1].words.len(), 2);
+    }
+
+    #[test]
+    fn garbage_is_not_lyrics() {
+        for bad in ["", "   ", "no stamps here", "<tt", "[ar:only tags]", "[99999999999999999999,1]("] {
+            assert!(parse_any(bad, "t").is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn odd_timestamps() {
+        assert_eq!(timestamp("01:02.50"), Some(62.5));
+        assert_eq!(timestamp("1:01:02.5"), Some(3662.5));
+        assert_eq!(timestamp("01:02:50"), Some(62.5));
+        assert_eq!(timestamp("12.5s"), Some(12.5));
+        assert_eq!(timestamp("-3"), None);
+        assert_eq!(timestamp("ti:x"), None);
+    }
+}

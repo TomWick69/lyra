@@ -1,0 +1,35 @@
+[package]
+name = "lyra-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "Lyra"
+path = "src/main.rs"
+
+[dependencies]
+lyra-core = { path = "../lyra-core" }
+lyra-engine = { path = "../lyra-engine" }
+wgpu = "30"
+winit = "0.30"
+egui = "0.38"
+egui-wgpu = "0.38"
+egui-winit = { version = "0.38", default-features = false }
+glam = "0.30"
+pollster = "0.4"
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.29", default-features = false }
+global-hotkey = "0.11"
+cpal = "0.18"
+windows = { version = "0.62", features = [
+    "Foundation", "Foundation_Collections", "Media_Control", "Storage_Streams",
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_Com", "Win32_System_Power",
+    "Win32_System_Registry", "Win32_System_Shutdown", "Win32_System_Threading", "Win32_System_SystemInformation",
+    "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Security",
+] }
+windows-future = "0.3"

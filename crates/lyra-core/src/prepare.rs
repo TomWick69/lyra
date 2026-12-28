@@ -1,0 +1,319 @@
+//! Turns lyrics into what the styles draw from: words with icons, and short
+//! phrases that each fit on screen at once.
+
+use crate::icons::{self, Icon};
+use crate::matcher::normalize;
+use crate::model::{Line, Lyrics, Track};
+use std::ops::Range;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SongWord {
+    pub text: String,
+    pub start: f64,
+    pub end: f64,
+    pub space_after: bool,
+    pub icon: Option<Icon>,
+    /// Gets the highlight box in styles that have one.
+    pub emphasis: bool,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SongLine {
+    pub start: f64,
+    pub end: f64,
+    pub words: Range<usize>,
+    pub other_voice: bool,
+}
+
+/// What one screenful of a phrase style shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Phrase {
+    /// Word indices of each row.
+    pub rows: Vec<Range<usize>>,
+    pub start: f64,
+    /// When the last word has been sung.
+    pub end: f64,
+    /// When it should be gone: the next phrase, or a while after the last word.
+    pub leave: f64,
+}
+
+impl Phrase {
+    pub fn words(&self) -> Range<usize> {
+        self.rows[0].start..self.rows[self.rows.len() - 1].end
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Song {
+    pub title: String,
+    pub artist: String,
+    pub words: Vec<SongWord>,
+    pub lines: Vec<SongLine>,
+    pub phrases: Vec<Phrase>,
+}
+
+/// Room on a row, in characters; an icon counts for `ICON`.
+const ROW: f64 = 26.0;
+const TWO_ROWS: f64 = 35.0;
+const ICON: f64 = 2.0;
+/// How long a phrase lingers when nothing follows it.
+const LINGER: f64 = 2.2;
+
+const SMALL_WORDS: &str = " a an the and or but if so to of in on at by for from with as is are was were be been \
+    am do does did has have had it its i'm it's that this these those there then than her his she he they them \
+    my me i not just like up out all get got go oh ooh ah yeah uh la na hey \
+    don't can't won't couldn't wouldn't shouldn't didn't doesn't isn't wasn't aren't ain't haven't never \
+    every some any each only more much many again here still even about too very really gonna wanna gotta \
+    could would should can will may might must i've i'll i'd you're you've you'll we're they're there's what's let's \
+    dont cant wont couldnt wouldnt shouldnt didnt doesnt isnt wasnt arent aint havent ive ill id youre youve youll \
+    were theyre theres whats lets im its when where how what who why now cause cos ";
+
+impl Song {
+    pub fn new(track: &Track, lyrics: &Lyrics) -> Song {
+        let mut words = Vec::new();
+        let mut lines = Vec::new();
+        for l in lyrics.lines.iter().filter(|l| !l.words.is_empty()) {
+            let from = words.len();
+            for w in &l.words {
+                words.push(SongWord {
+                    text: w.text.clone(),
+                    start: w.start,
+                    end: w.end.max(w.start + 0.01),
+                    space_after: w.space_after,
+                    icon: icons::for_word(&w.text),
+                    emphasis: false,
+                    line: lines.len(),
+                });
+            }
+            lines.push(SongLine { start: l.start, end: l.end, words: from..words.len(), other_voice: l.other_voice });
+        }
+        let phrases = phrases(&words, &lines);
+        let title: Vec<String> = normalize(&crate::matcher::clean_title(&track.title))
+            .split(' ')
+            .filter(|w| !SMALL_WORDS.contains(&format!(" {w} ")))
+            .map(String::from)
+            .collect();
+        for (i, p) in phrases.iter().enumerate() {
+            if let Some(w) = emphasis(&words[p.words()], p, &title, i) {
+                words[p.words().start + w].emphasis = true;
+            }
+        }
+        Song { title: track.title.clone(), artist: track.artist.clone(), words, lines, phrases }
+    }
+
+    pub fn line_words(&self, line: usize) -> &[SongWord] {
+        &self.words[self.lines[line].words.clone()]
+    }
+
+    /// The last line that has started.
+    pub fn line_at(&self, t: f64) -> Option<usize> {
+        self.lines.partition_point(|l| l.start <= t).checked_sub(1)
+    }
+
+    /// The last word that has started.
+    pub fn word_at(&self, t: f64) -> Option<usize> {
+        self.words.partition_point(|w| w.start <= t).checked_sub(1)
+    }
+
+    pub fn end(&self) -> f64 {
+        self.lines.last().map_or(0.0, |l| l.end)
+    }
+
+    pub fn line_text(&self, line: usize) -> String {
+        let mut s = String::new();
+        for w in self.line_words(line) {
+            s.push_str(&w.text);
+            if w.space_after {
+                s.push(' ');
+            }
+        }
+        s.trim_end().to_string()
+    }
+}
+
+/// Rough width of a word, for choosing where to break.
+fn room(w: &SongWord) -> f64 {
+    let letters: f64 = w.text.chars().map(|c| if crate::timing::is_unspaced(c) { 1.9 } else { 1.0 }).sum();
+    letters + if w.space_after { 1.0 } else { 0.0 } + if w.icon.is_some() { ICON } else { 0.0 }
+}
+
+fn phrases(words: &[SongWord], lines: &[SongLine]) -> Vec<Phrase> {
+    let mut out: Vec<Phrase> = Vec::new();
+    for line in lines {
+        let total: f64 = words[line.words.clone()].iter().map(room).sum();
+        let groups = if total <= TWO_ROWS || line.words.len() < 4 {
+            vec![line.words.clone()]
+        } else {
+            split(words, line.words.clone(), (total / 21.0).ceil() as usize)
+        };
+        for g in groups {
+            let len: f64 = words[g.clone()].iter().map(room).sum();
+            let rows = if len > ROW && g.len() > 1 { split(words, g.clone(), (len / ROW).ceil() as usize) } else { vec![g.clone()] };
+            out.push(Phrase { rows, start: words[g.start].start, end: words[g.end - 1].end, leave: 0.0 });
+        }
+    }
+    for i in 0..out.len() {
+        let next = out.get(i + 1).map_or(f64::MAX, |n| n.start);
+        out[i].leave = next.min(out[i].end + LINGER).max(out[i].start + 0.05);
+    }
+    out
+}
+
+/// Splits into `n` even groups, bending towards pauses, commas and the starts of clauses.
+fn split(words: &[SongWord], range: Range<usize>, n: usize) -> Vec<Range<usize>> {
+    let count = range.len();
+    let n = n.clamp(1, count);
+    if n == 1 {
+        return vec![range];
+    }
+    let w = &words[range.clone()];
+    let total: f64 = w.iter().map(room).sum();
+    let target = total / n as f64;
+    let prefix: Vec<f64> = std::iter::once(0.0)
+        .chain(w.iter().scan(0.0, |s, w| {
+            *s += room(w);
+            Some(*s)
+        }))
+        .collect();
+    let bonus = |i: usize| -> f64 {
+        // Breaking before word i.
+        let before = &w[i - 1];
+        let mut b = ((w[i].start - before.end) * 40.0).clamp(0.0, 30.0);
+        if before.text.ends_with([',', '.', '!', '?', ';', '，', '。']) {
+            b += 30.0;
+        }
+        if !before.space_after {
+            b -= 25.0;
+        }
+        b
+    };
+    // cost[k][i]: best way to put the first i words into k groups.
+    let mut cost = vec![vec![f64::MAX; count + 1]; n + 1];
+    let mut from = vec![vec![0usize; count + 1]; n + 1];
+    cost[0][0] = 0.0;
+    for k in 1..=n {
+        for i in k..=count {
+            for j in (k - 1)..i {
+                if cost[k - 1][j] == f64::MAX {
+                    continue;
+                }
+                let len = prefix[i] - prefix[j];
+                let c = cost[k - 1][j] + (len - target).powi(2) - if j > 0 { bonus(j) } else { 0.0 };
+                if c < cost[k][i] {
+                    cost[k][i] = c;
+                    from[k][i] = j;
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut i = count;
+    for k in (1..=n).rev() {
+        let j = from[k][i];
+        out.push(range.start + j..range.start + i);
+        i = j;
+    }
+    out.reverse();
+    out
+}
+
+/// The word worth boxing, if any: a title word, a held note, a picture word.
+fn emphasis(words: &[SongWord], p: &Phrase, title: &[String], index: usize) -> Option<usize> {
+    let mut best: Option<(f64, usize)> = None;
+    for (i, w) in words.iter().enumerate() {
+        let plain = normalize(&w.text);
+        if plain.is_empty() {
+            continue;
+        }
+        // The box needs time to be drawn and seen.
+        if p.leave - w.start < 0.85 {
+            continue;
+        }
+        let small = SMALL_WORDS.contains(&format!(" {plain} "));
+        let mut s = 0.0;
+        if title.contains(&plain) {
+            s += 3.0;
+        }
+        if !small {
+            s += 0.6 + (plain.chars().count() as f64 * 0.09).min(0.7);
+        }
+        if w.icon.is_some() {
+            s += 0.4;
+        }
+        s += ((w.end - w.start) - 0.35).clamp(0.0, 1.2);
+        if small && s < 2.0 {
+            continue;
+        }
+        if best.is_none_or(|b| s > b.0) {
+            best = Some((s, i));
+        }
+    }
+    let (score, i) = best?;
+    // Not every phrase, or it stops meaning anything. The index makes it look
+    // unplanned while staying the same on every play.
+    let dice = (index.wrapping_mul(2_654_435_761) >> 7) % 100;
+    (score > 3.0 || dice < 45).then_some(i)
+}
+
+/// Lines long enough apart that something else could be on screen.
+pub fn gap_after(lines: &[SongLine], i: usize) -> f64 {
+    lines.get(i + 1).map_or(f64::MAX, |n| n.start) - lines[i].end
+}
+
+impl From<&Line> for SongLine {
+    fn from(l: &Line) -> Self {
+        SongLine { start: l.start, end: l.end, words: 0..l.words.len(), other_voice: l.other_voice }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::parse_lrc;
+
+    fn song(lrc: &str, title: &str) -> Song {
+        Song::new(&Track { title: title.into(), ..Default::default() }, &parse_lrc(lrc, "t").unwrap())
+    }
+
+    #[test]
+    fn long_lines_become_short_phrases_that_cover_every_word() {
+        let s = song("[00:01.00]we folded all the letters into little paper boats, and let the river read them\n[00:09.00]hold on", "x");
+        assert!(s.phrases.len() >= 4);
+        let covered: Vec<usize> = s.phrases.iter().flat_map(|p| p.rows.iter().cloned().flatten()).collect();
+        assert_eq!(covered, (0..s.words.len()).collect::<Vec<_>>());
+        for p in &s.phrases {
+            for r in &p.rows {
+                assert!(s.words[r.clone()].iter().map(room).sum::<f64>() < ROW * 1.4);
+            }
+        }
+        assert!(s.phrases.windows(2).all(|p| p[0].leave <= p[1].start + 1e-9));
+    }
+
+    #[test]
+    fn medium_line_takes_two_rows() {
+        let s = song("[00:01.00]your heart is in my hands", "x");
+        assert_eq!(s.phrases.len(), 1);
+        assert_eq!(s.phrases[0].rows.len(), 2);
+    }
+
+    #[test]
+    fn title_word_is_boxed_and_only_one_per_phrase() {
+        let s = song("[00:01.00]folded paper boats\n[00:06.00]drifting home", "Boats");
+        let boxed: Vec<_> = s.words.iter().filter(|w| w.emphasis).map(|w| w.text.as_str()).collect();
+        assert!(boxed.contains(&"boats"));
+        for p in &s.phrases {
+            assert!(s.words[p.words()].iter().filter(|w| w.emphasis).count() <= 1);
+        }
+    }
+
+    #[test]
+    fn lookups_at_the_edges() {
+        let s = song("[00:01.00]one two\n[00:05.00]three", "x");
+        assert_eq!(s.line_at(0.5), None);
+        assert_eq!(s.line_at(1.0), Some(0));
+        assert_eq!(s.line_at(99.0), Some(1));
+        assert_eq!(s.word_at(5.0), Some(2));
+        assert_eq!(s.line_text(0), "one two");
+    }
+}
