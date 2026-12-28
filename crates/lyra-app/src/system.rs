@@ -41,6 +41,9 @@ mod win {
 
     /// Makes a window something that floats over the desktop: never focused, never
     /// in Alt+Tab, not mistaken for a full-screen app, clicks falling through.
+    ///
+    /// Overlays keep away from winit's own `set_visible` and `set_cursor_hittest`:
+    /// either one rewrites the whole style, and would undo what is done here.
     pub fn make_overlay(w: &Window, through: bool) {
         let Some(h) = hwnd(w) else { return };
         unsafe {
@@ -296,7 +299,9 @@ mod other {
         pub weekday: u32,
         pub half_day: bool,
     }
-    pub fn make_overlay(_: &Window, _: bool) {}
+    pub fn make_overlay(w: &Window, through: bool) {
+        let _ = w.set_cursor_hittest(!through);
+    }
     pub fn raise(_: &Window) {}
     pub fn show(w: &Window, on: bool) {
         w.set_visible(on);

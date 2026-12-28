@@ -3,7 +3,9 @@
 # pictures of it all.
 #
 #   tools/check/windows.ps1 -Bin target/release -Out shots
-param([string]$Bin = 'target/release', [string]$Out = 'shots')
+#
+# -Inline also writes small copies of the pictures into the log.
+param([string]$Bin = 'target/release', [string]$Out = 'shots', [switch]$Inline)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -49,7 +51,7 @@ function Check($what, $ok) {
   if ($ok) { "PASS  $what" } else { "FAIL  $what"; $script:failed += $what }
 }
 function Settings { Get-Content "$env:APPDATA/Lyra/settings.json" -Raw | ConvertFrom-Json }
-function Overlay { [W]::FindWindowW('LyraOverlay', $null) }
+function Overlay { [W]::FindWindowW('LyraOverlay', [NullString]::Value) }
 # How many of a grid of pixels are strongly coloured, as lyrics and light are and
 # a grey window is not.
 function Coloured($i, $x0, $y0, $x1, $y1) {
@@ -127,7 +129,7 @@ Remove-Item $clicks -ErrorAction SilentlyContinue
 $second = Start-Process $lyra -PassThru
 Start-Sleep 3
 Check 'a second Lyra steps aside' $second.HasExited
-$main = [W]::FindWindowW('LyraWindow', $null)
+$main = [W]::FindWindowW('LyraWindow', [NullString]::Value)
 Check 'and the first one shows its window' ([W]::IsWindowVisible($main))
 Shot '7-window' | Out-Null
 Stop-Process -Id $app.Id -Force; Start-Sleep 1
@@ -150,5 +152,19 @@ Check 'moving the mouse ends it' $a.HasExited
 
 Stop-Process -Id $music.Id, $under.Id -Force -ErrorAction SilentlyContinue
 Get-ChildItem $Out/*.txt | ForEach-Object { "--- $($_.Name)"; Get-Content $_ }
+if ($Inline) {
+  foreach ($f in Get-ChildItem $Out/*.png) {
+    $i = [System.Drawing.Image]::FromFile($f.FullName)
+    $s = New-Object System.Drawing.Bitmap 960, ([int](960 * $i.Height / $i.Width))
+    $g = [System.Drawing.Graphics]::FromImage($s); $g.InterpolationMode = 'HighQualityBicubic'
+    $g.DrawImage($i, 0, 0, $s.Width, $s.Height)
+    $m = New-Object System.IO.MemoryStream
+    $s.Save($m, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    $t = [Convert]::ToBase64String($m.ToArray())
+    "::group::$($f.BaseName)"
+    for ($k = 0; $k -lt $t.Length; $k += 4000) { "IMG $($f.BaseName) " + $t.Substring($k, [Math]::Min(4000, $t.Length - $k)) }
+    "::endgroup::"
+  }
+}
 if ($failed) { "`n$($failed.Count) failed: $($failed -join '; ')"; exit 1 }
 "`nall passed"

@@ -77,7 +77,6 @@ impl Overlay {
         // A display with another scale makes Windows resize the window as it arrives.
         window.set_outer_position(PhysicalPosition::new(area.at.0, area.at.1));
         let _ = window.request_inner_size(PhysicalSize::new(area.size.0, area.size.1));
-        let _ = window.set_cursor_hittest(false);
         system::make_overlay(&window, true);
         let mut target = gfx.target(window.clone(), true, true)?;
         target.resize(area.size.0, area.size.1);
@@ -108,7 +107,6 @@ impl Overlay {
 
     /// Lets the pointer and keyboard in, or not.
     pub fn solid(&self, on: bool) {
-        let _ = self.window.set_cursor_hittest(on);
         self.window.set_cursor_visible(!on);
         system::make_overlay(&self.window, !on);
     }
