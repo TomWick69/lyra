@@ -428,6 +428,22 @@ impl Text {
         out
     }
 
+    /// An icon as opacity values, `px` square, for drawing outside the engine.
+    pub fn icon_image(name: &'static str, px: usize) -> Vec<u8> {
+        let o = icon_outline(Icon { name, struck: false });
+        let at = |v: usize| (v as f32 + 0.5) / px as f32 - 0.5;
+        let mut out = Vec::with_capacity(px * px);
+        for y in 0..px {
+            for x in 0..px {
+                let p = vec2(at(x), at(y));
+                let d = o.segs.iter().map(|s| seg_dist2(p, s)).fold(4.0, f32::min).sqrt();
+                let d = if o.inside(p) { d } else { -d };
+                out.push(((d * px as f32 + 0.5).clamp(0.0, 1.0) * 255.0) as u8);
+            }
+        }
+        out
+    }
+
     pub fn icon_dots(&self, name: &'static str, spacing: f32) -> Vec<Vec2> {
         icon_outline(Icon { name, struck: false }).fill(spacing)
     }

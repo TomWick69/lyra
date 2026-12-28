@@ -1,0 +1,437 @@
+//! What the app knows: settings, the song, and where the lyrics stand.
+
+use crate::audio::Beat;
+use crate::lyrics::{Found, Outcome, Store};
+use crate::player::{Event, Kind, Playing};
+use lyra_core::{demo, PlaybackClock, Settings, Song, Theme, Track};
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LyricState {
+    Idle,
+    Looking,
+    /// Where they came from, and whether words are timed.
+    Ready(String, bool),
+    Missing,
+    Instrumental,
+    Offline(String),
+}
+
+pub struct Display {
+    /// Stable enough to remember a choice by.
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Default)]
+pub struct Search {
+    pub title: String,
+    pub artist: String,
+    pub busy: bool,
+    pub results: Vec<Found>,
+    pub error: Option<String>,
+}
+
+pub enum Reply {
+    Lyrics(String, Outcome),
+    Results(Result<Vec<Found>, String>),
+}
+
+pub struct Model {
+    pub settings: Settings,
+    pub dir: PathBuf,
+    pub store: Arc<Store>,
+    changed: Option<Instant>,
+
+    pub playing: Option<Playing>,
+    pub demo: bool,
+    demo_from: Instant,
+    pub key: String,
+    pub track: Track,
+    pub song: Arc<Song>,
+    /// Goes up with every new `song`, so its letters can be prepared.
+    pub song_id: u64,
+    pub state: LyricState,
+    pub clock: PlaybackClock,
+    /// Cover pixels, square, and a number that goes up when they change.
+    pub cover: Option<Arc<Vec<u8>>>,
+    pub cover_id: u64,
+    theme_from: Theme,
+    theme_to: Theme,
+    theme_at: Instant,
+
+    pub open: Vec<Kind>,
+    pub broken: Option<String>,
+    pub displays: Vec<Display>,
+    pub beat: Beat,
+    pub search: Search,
+    pub notice: Option<(String, Instant)>,
+    pub gpu_name: String,
+    pub key_errors: Vec<String>,
+
+    reply_tx: Sender<Reply>,
+    reply_rx: Receiver<Reply>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Model {
+    pub fn new(dir: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Model {
+        let settings = Settings::load(&dir.join("settings.json"));
+        let (reply_tx, reply_rx) = channel();
+        let now = Instant::now();
+        Model {
+            store: Arc::new(Store::new(&dir)),
+            settings,
+            dir,
+            changed: None,
+            playing: None,
+            demo: false,
+            demo_from: now,
+            key: String::new(),
+            track: Track::default(),
+            song: Arc::new(Song::default()),
+            song_id: 0,
+            state: LyricState::Idle,
+            clock: PlaybackClock::new(now),
+            cover: None,
+            cover_id: 0,
+            theme_from: Theme::default(),
+            theme_to: Theme::default(),
+            theme_at: now,
+            open: Vec::new(),
+            broken: None,
+            displays: Vec::new(),
+            beat: Beat::default(),
+            search: Search::default(),
+            notice: None,
+            gpu_name: String::new(),
+            key_errors: Vec::new(),
+            reply_tx,
+            reply_rx,
+            wake,
+        }
+    }
+
+    /// Call after changing a setting.
+    pub fn touch(&mut self) {
+        self.changed.get_or_insert_with(Instant::now);
+    }
+
+    /// Writes settings a moment after they stop changing.
+    pub fn save_if_due(&mut self, now: bool) {
+        if self.changed.is_some_and(|c| now || c.elapsed() > Duration::from_millis(700)) {
+            self.changed = None;
+            if let Err(e) = self.settings.save(&self.dir.join("settings.json")) {
+                self.say(format!("Settings could not be saved: {e}"));
+            }
+        }
+    }
+
+    pub fn unsaved(&self) -> bool {
+        self.changed.is_some()
+    }
+
+    pub fn say(&mut self, s: impl Into<String>) {
+        self.notice = Some((s.into(), Instant::now()));
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.demo || self.clock.playing()
+    }
+
+    pub fn has_song(&self) -> bool {
+        self.demo || self.playing.is_some()
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.track.duration
+    }
+
+    /// Where the player is.
+    pub fn position(&self, now: Instant) -> f64 {
+        if self.demo {
+            return now.saturating_duration_since(self.demo_from).as_secs_f64() % demo::LENGTH;
+        }
+        self.clock.position(now)
+    }
+
+    /// Where the lyrics are, with the listener's own timing.
+    pub fn lyric_time(&self, now: Instant) -> f64 {
+        self.position(now) - self.settings.offset - self.song_offset()
+    }
+
+    pub fn song_offset(&self) -> f64 {
+        self.settings.song_offsets.get(&self.key).copied().unwrap_or(0.0)
+    }
+
+    pub fn nudge(&mut self, by: f64) {
+        if self.key.is_empty() {
+            return;
+        }
+        let v = ((self.song_offset() + by) * 100.0).round() / 100.0;
+        let v = v.clamp(-10.0, 10.0);
+        if v.abs() < 0.005 {
+            self.settings.song_offsets.remove(&self.key);
+        } else {
+            self.settings.song_offsets.insert(self.key.clone(), v);
+        }
+        self.say(match v {
+            v if v.abs() < 0.005 => "Lyrics on time".to_string(),
+            v if v > 0.0 => format!("Lyrics {v:.1} s later"),
+            v => format!("Lyrics {:.1} s earlier", -v),
+        });
+        self.touch();
+    }
+
+    pub fn cover_theme(&self, now: Instant) -> Theme {
+        let x = now.saturating_duration_since(self.theme_at).as_secs_f32() / 0.9;
+        self.theme_from.mix(self.theme_to, lyra_engine::ease::smooth(x))
+    }
+
+    fn set_cover(&mut self, pixels: Option<Vec<u8>>) {
+        let now = Instant::now();
+        self.theme_from = self.cover_theme(now);
+        self.theme_to = pixels.as_deref().map_or_else(Theme::default, Theme::from_cover);
+        self.theme_at = now;
+        self.cover = pixels.map(Arc::new);
+        self.cover_id += 1;
+    }
+
+    fn set_song(&mut self, song: Song) {
+        self.song = Arc::new(song);
+        self.song_id += 1;
+    }
+
+    pub fn start_demo(&mut self) {
+        self.demo = true;
+        self.demo_from = Instant::now();
+        self.track = demo::track();
+        self.key = "demo".into();
+        let song = Song::new(&self.track, &demo::lyrics());
+        self.set_song(song);
+        self.state = LyricState::Ready("Built-in demo".into(), true);
+        self.set_cover(Some(demo::cover(lyra_engine::gpu::COVER as usize)));
+    }
+
+    pub fn seek_demo(&mut self, to: f64) {
+        self.demo_from = Instant::now().checked_sub(Duration::from_secs_f64(to.max(0.0))).unwrap_or(self.demo_from);
+    }
+
+    pub fn stop_demo(&mut self) {
+        if !self.demo {
+            return;
+        }
+        self.demo = false;
+        self.clear();
+        // Pick up whatever is really playing, as if it had just started.
+        if let Some(p) = self.playing.take() {
+            self.on_player(Event::Playing(Some(p)));
+        }
+    }
+
+    fn clear(&mut self) {
+        self.key.clear();
+        self.track = Track::default();
+        self.state = LyricState::Idle;
+        self.set_song(Song::default());
+        self.set_cover(None);
+    }
+
+    pub fn on_player(&mut self, e: Event) {
+        let now = Instant::now();
+        match e {
+            Event::Open(o) => self.open = o,
+            Event::Broken(why) => self.broken = Some(why),
+            Event::Playing(None) => {
+                self.playing = None;
+                self.clock.reset(0.0, false, now);
+                if !self.demo {
+                    self.clear();
+                }
+            }
+            Event::Playing(Some(p)) => {
+                self.broken = None;
+                // Real music ends the demo.
+                if self.demo {
+                    if !p.playing {
+                        self.playing = Some(p);
+                        return;
+                    }
+                    self.demo = false;
+                    self.key.clear();
+                }
+                let key = p.track.key();
+                if key != self.key {
+                    self.key = key;
+                    self.track = p.track.clone();
+                    // The old song's position can linger for a moment after a change.
+                    let fresh = p.at + Duration::from_secs(1) > now || p.position > 4.0;
+                    let start = if fresh { p.position } else { 0.0 };
+                    self.clock.reset(start, p.playing, now);
+                    self.clock.report(p.position, p.at, p.playing, now);
+                    self.set_song(Song::default());
+                    self.look_up();
+                } else {
+                    if p.track.duration > 0.0 {
+                        self.track.duration = p.track.duration;
+                    }
+                    self.clock.report(p.position, p.at, p.playing, now);
+                }
+                self.playing = Some(p);
+            }
+            Event::Art(key, bytes) => {
+                if key == self.key && !self.demo {
+                    let pixels = bytes.and_then(|b| lyra_engine::gpu::decode_cover(&b));
+                    self.set_cover(pixels);
+                }
+            }
+        }
+    }
+
+    /// Looks for lyrics for the current song, in the background.
+    pub fn look_up(&mut self) {
+        if self.demo || self.track.is_empty() {
+            return;
+        }
+        self.state = LyricState::Looking;
+        let (key, track, store) = (self.key.clone(), self.track.clone(), self.store.clone());
+        let words = self.settings.word_sources;
+        let (tx, wake) = (self.reply_tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Reply::Lyrics(key, store.find(&track, words)));
+            wake();
+        });
+    }
+
+    pub fn start_search(&mut self) {
+        let track = Track {
+            title: self.search.title.trim().into(),
+            artist: self.search.artist.trim().into(),
+            album: String::new(),
+            duration: self.track.duration,
+        };
+        if track.is_empty() {
+            return;
+        }
+        self.search.busy = true;
+        self.search.error = None;
+        let words = self.settings.word_sources;
+        let (tx, wake) = (self.reply_tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Reply::Results(crate::lyrics::search(&track, words)));
+            wake();
+        });
+    }
+
+    /// Shows lyrics chosen by hand, now and next time.
+    pub fn choose(&mut self, l: lyra_core::Lyrics) {
+        self.store.remember(&self.track, &l);
+        self.show(&l);
+    }
+
+    fn show(&mut self, l: &lyra_core::Lyrics) {
+        self.state = LyricState::Ready(l.source.clone(), l.sync == lyra_core::Sync::Word);
+        let song = Song::new(&self.track, l);
+        self.set_song(song);
+    }
+
+    pub fn drop_file(&mut self, path: &std::path::Path) {
+        if self.demo || self.track.is_empty() {
+            self.say("Play the song first, then drop its lyrics here.");
+            return;
+        }
+        match self.store.adopt(&self.track, path) {
+            Ok(l) => {
+                self.show(&l);
+                self.say("Your lyrics are now used for this song.");
+            }
+            Err(e) => self.say(e),
+        }
+    }
+
+    pub fn on_replies(&mut self) {
+        while let Ok(r) = self.reply_rx.try_recv() {
+            match r {
+                Reply::Lyrics(key, outcome) if key == self.key && !self.demo => match outcome {
+                    Outcome::Found(l) => self.show(&l),
+                    Outcome::None => self.state = LyricState::Missing,
+                    Outcome::Instrumental => self.state = LyricState::Instrumental,
+                    Outcome::Offline(e) => self.state = LyricState::Offline(e),
+                },
+                Reply::Lyrics(..) => {}
+                Reply::Results(r) => {
+                    self.search.busy = false;
+                    match r {
+                        Ok(list) => self.search.results = list,
+                        Err(e) => self.search.error = Some(e),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model() -> Model {
+        let dir = std::env::temp_dir().join(format!("lyra-model-{}-{:?}", std::process::id(), std::thread::current().id()));
+        Model::new(dir, Arc::new(|| {}))
+    }
+
+    fn playing(title: &str, position: f64, on: bool) -> Playing {
+        Playing {
+            kind: Kind::Spotify,
+            track: Track { title: title.into(), artist: "A".into(), album: String::new(), duration: 100.0 },
+            playing: on,
+            position,
+            at: Instant::now(),
+            shuffle: None,
+            repeat: None,
+            can_seek: true,
+        }
+    }
+
+    #[test]
+    fn demo_gives_way_to_music_and_comes_back_clean() {
+        let mut m = model();
+        m.start_demo();
+        assert!(m.is_playing() && !m.song.words.is_empty());
+        m.on_player(Event::Playing(Some(playing("Real", 5.0, false))));
+        assert!(m.demo, "a paused player does not end the demo");
+        m.on_player(Event::Playing(Some(playing("Real", 5.0, true))));
+        assert!(!m.demo && m.track.title == "Real" && m.song.words.is_empty());
+        m.on_player(Event::Playing(None));
+        assert!(!m.has_song() && m.state == LyricState::Idle);
+    }
+
+    #[test]
+    fn replies_for_an_old_song_are_dropped() {
+        let mut m = model();
+        m.on_player(Event::Playing(Some(playing("One", 5.0, true))));
+        let l = demo::lyrics();
+        m.reply_tx.send(Reply::Lyrics("someone else".into(), Outcome::Found(l.clone()))).unwrap();
+        m.on_replies();
+        assert!(m.song.words.is_empty());
+        m.reply_tx.send(Reply::Lyrics(m.key.clone(), Outcome::Found(l))).unwrap();
+        m.on_replies();
+        assert!(!m.song.words.is_empty());
+    }
+
+    #[test]
+    fn nudging_is_per_song() {
+        let mut m = model();
+        m.on_player(Event::Playing(Some(playing("One", 50.0, false))));
+        m.nudge(0.1);
+        m.nudge(0.1);
+        assert!((m.lyric_time(Instant::now()) - 49.8).abs() < 0.01);
+        m.on_player(Event::Playing(Some(playing("Two", 50.0, false))));
+        assert_eq!(m.song_offset(), 0.0);
+        m.on_player(Event::Playing(Some(playing("One", 50.0, false))));
+        assert!((m.song_offset() - 0.2).abs() < 1e-9);
+    }
+}

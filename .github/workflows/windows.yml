@@ -1,0 +1,36 @@
+name: Windows
+on:
+  push:
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+  app:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p lyra-app --bin Lyra --example fake_player
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lyra
+          path: target/release/Lyra.exe
+          if-no-files-found: error
+      - name: Run it
+        shell: powershell
+        timeout-minutes: 6
+        run: tools/check/windows.ps1 -Bin target/release -Out shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots

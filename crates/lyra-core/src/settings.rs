@@ -34,6 +34,8 @@ pub struct Light {
     pub speed: f32,
     /// Stop above the taskbar instead of running over it.
     pub avoid_taskbar: bool,
+    /// Lit even when nothing is playing.
+    pub always: bool,
 }
 
 impl Default for Light {
@@ -49,6 +51,7 @@ impl Default for Light {
             brightness: 1.0,
             speed: 0.5,
             avoid_taskbar: false,
+            always: false,
         }
     }
 }
@@ -115,7 +118,8 @@ pub struct Settings {
     pub light: Light,
     pub stage: Stage,
     pub hotkeys: BTreeMap<String, String>,
-    pub seen_welcome: bool,
+    /// Has been told that closing the window leaves Lyra running.
+    pub told_tray: bool,
 }
 
 pub const DEFAULT_HOTKEYS: [(&str, &str, &str); 7] = [
@@ -151,7 +155,7 @@ impl Default for Settings {
             light_hidden_displays: Vec::new(),
             keep_awake: false,
             start_with_windows: false,
-            hide_when_paused: false,
+            hide_when_paused: true,
             hide_in_fullscreen: true,
             follow_browsers: false,
             fps: 0,
@@ -161,7 +165,7 @@ impl Default for Settings {
             light: Light::default(),
             stage: Stage::default(),
             hotkeys: DEFAULT_HOTKEYS.iter().map(|(id, _, k)| (id.to_string(), k.to_string())).collect(),
-            seen_welcome: false,
+            told_tray: false,
         }
     }
 }
@@ -197,7 +201,7 @@ impl Settings {
         self.glow = num(self.glow, 0.0, 1.0, 0.0);
         self.position = (num(self.position.0, 0.05, 0.95, 0.5), num(self.position.1, 0.05, 0.95, 0.5));
         let l = &mut self.light;
-        l.thickness = num(l.thickness, 0.0, 1.0, 0.4);
+        l.thickness = num(l.thickness, 0.0, 1.0, 0.5);
         l.glow = num(l.glow, 0.0, 1.0, 0.5);
         l.brightness = num(l.brightness, 0.05, 1.0, 1.0);
         l.speed = num(l.speed, 0.0, 1.0, 0.5);

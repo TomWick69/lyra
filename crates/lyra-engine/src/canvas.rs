@@ -380,16 +380,18 @@ impl<'a> Canvas<'a> {
 
     /// The album cover. `soft` uses the blurred copy.
     pub fn cover(&mut self, center: Vec2, half: Vec2, radius: f32, alpha: f32, soft: bool) {
-        self.cover_part(center, half, [0.0, 0.0, 1.0, 1.0], radius, alpha, soft)
+        self.cover_part(center, half, [0.0, 0.0, 1.0, 1.0], radius, alpha, soft, Vec2::ZERO)
     }
 
-    pub fn cover_part(&mut self, center: Vec2, half: Vec2, uv: [f32; 4], radius: f32, alpha: f32, soft: bool) {
+    /// `fade` melts the left and right sides, and the bottom, over so many pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cover_part(&mut self, center: Vec2, half: Vec2, uv: [f32; 4], radius: f32, alpha: f32, soft: bool, fade: Vec2) {
         let c = |x: f32, y: f32| center + vec2(x * half.x, y * half.y);
         let q = Quad {
             p: [[0.0; 4]; 4],
             uv: [-half.x, -half.y, half.x, half.y],
             color: [1.0, 1.0, 1.0, alpha * self.alpha],
-            color2: [1.0; 4],
+            color2: [fade.x, fade.y, 0.0, 0.0],
             a: [half.x, half.y, radius, soft as u8 as f32],
             b: uv,
             motion: [0.0; 2],

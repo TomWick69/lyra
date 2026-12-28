@@ -38,6 +38,21 @@ pub fn lyrics() -> Lyrics {
 
 /// A cover to go with it: `size` square, RGBA.
 pub fn cover(size: usize) -> Vec<u8> {
+    // Drawn at twice the size, then averaged, so the edges are smooth.
+    let big = paint(size * 2);
+    let mut px = Vec::with_capacity(size * size * 4);
+    for i in 0..size * size {
+        let at = (i / size * 2 * size * 2 + i % size * 2) * 4;
+        let below = at + size * 8;
+        px.extend((0..4).map(|c| {
+            let sum: u32 = [at, at + 4, below, below + 4].iter().map(|p| big[p + c] as u32).sum();
+            (sum / 4) as u8
+        }));
+    }
+    px
+}
+
+fn paint(size: usize) -> Vec<u8> {
     let mut px = Vec::with_capacity(size * size * 4);
     let smooth = |a: f32, b: f32, x: f32| {
         let t = ((x - a) / (b - a)).clamp(0.0, 1.0);

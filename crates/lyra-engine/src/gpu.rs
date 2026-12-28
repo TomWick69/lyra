@@ -343,3 +343,10 @@ pub fn decode_cover(bytes: &[u8]) -> Option<Vec<u8>> {
     let img = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
     Some(img.resize_exact(COVER, COVER, image::imageops::FilterType::Triangle).to_rgba8().into_raw())
 }
+
+/// Any picture as RGBA, with its width and height.
+pub fn decode(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Some((img.into_raw(), w, h))
+}

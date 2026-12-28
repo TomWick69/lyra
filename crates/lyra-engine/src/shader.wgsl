@@ -77,10 +77,17 @@ fn rect_cover(p: vec2f, a: vec4f, edge: f32) -> f32 {
 
 const TAPS: i32 = 14;
 
+// Pixels between two samples along the motion.
+fn step_of(m: vec4f) -> f32 {
+    return length(m.xy) / f32(TAPS);
+}
+
 // The offset of one of many samples that together make motion and focus blur.
 fn tap(i: i32, n: f32, m: vec4f) -> vec2f {
     let f = f32(i);
-    let along = fract(f * 0.61803399 + n) - 0.5;
+    // Even steps leave no grain; far-apart ones need a little to hide the gaps.
+    let grain = clamp(step_of(m) - 1.2, 0.0, 1.0) * (n - 0.5);
+    let along = (f + 0.5 + grain) / f32(TAPS) - 0.5;
     let a = f * 2.39996323 + n * 6.2831853;
     let r = sqrt((f + 0.5) / f32(TAPS)) * max(m.z, 0.0) * 1.35;
     return m.xy * along + r * vec2f(cos(a), sin(a));
@@ -141,13 +148,18 @@ fn light(v: V) -> vec4f {
     return vec4f(c, clamp(a, 0.0, 1.0));
 }
 
+// Folds a position back inside the picture without a crease.
+fn fold(p: vec2f) -> vec2f {
+    return 0.5 + 0.47 * sin((p - 0.5) * 2.3);
+}
+
 fn backdrop(v: V) -> vec3f {
     let t = g.time * 0.05;
     let p = v.uv;
     let a = vec2f(sin(t * 1.3 + p.y * 2.1), cos(t + p.x * 1.7)) * 0.22;
     let b = vec2f(cos(t * 0.7 - p.y * 1.3), sin(t * 1.1 + p.x * 2.3)) * 0.27;
-    let c1 = textureSampleLevel(soft, smp, clamp(p * 0.6 + 0.2 + a, vec2f(0.02), vec2f(0.98)), 0.0).rgb;
-    let c2 = textureSampleLevel(soft, smp, clamp(1.0 - p * 0.55 - 0.2 + b, vec2f(0.02), vec2f(0.98)), 0.0).rgb;
+    let c1 = textureSampleLevel(soft, smp, fold(p * 0.6 + 0.2 + a), 0.0).rgb;
+    let c2 = textureSampleLevel(soft, smp, fold(1.0 - p * 0.55 - 0.2 + b), 0.0).rgb;
     let m = 0.5 + 0.5 * sin(t * 1.9 + p.x * 3.0 - p.y * 2.0);
     let c = mix(c1, c2, m);
     let vignette = 1.0 - 0.55 * dot(p - 0.5, p - 0.5) * 2.0;
@@ -174,7 +186,7 @@ fn fs(v: V) -> @location(0) vec4f {
         }
         if moving {
             let n = noise(v.pos.xy);
-            let edge = unit * max(1.0, v.m.z * 1.1);
+            let edge = unit * max(max(1.0, v.m.z * 1.1), min(step_of(v.m) * 1.2, 2.5));
             for (var i = 0; i < TAPS; i++) {
                 let o = tap(i, n, v.m);
                 k += clamp((glyph(v.uv + dx * o.x + dy * o.y, v.b) + v.a.x) / edge + 0.5, 0.0, 1.0);
@@ -196,7 +208,7 @@ fn fs(v: V) -> @location(0) vec4f {
         }
         k *= c.a;
     } else if kind < 1.5 {
-        let edge = unit + v.b.x * 2.0;
+        let edge = unit * max(1.0, min(step_of(v.m) * 1.2, 2.5)) + v.b.x * 2.0;
         if moving {
             let n = noise(v.pos.xy);
             for (var i = 0; i < TAPS; i++) {
@@ -217,7 +229,13 @@ fn fs(v: V) -> @location(0) vec4f {
         let sharp = textureSampleLevel(cover, smp, uv, clamp(log2(unit * 640.0 / (2.0 * v.a.x) * (v.b.z - v.b.x)), 0.0, 6.0));
         let blurry = textureSampleLevel(soft, smp, uv, 0.0);
         c = vec4f(mix(sharp.rgb, blurry.rgb, v.a.w) * v.color.rgb, v.color.a);
+        // color2.xy: how far the sides, and the bottom, fade in from the edge.
+        let inset = v.a.xy - abs(v.uv);
+        let sides = smoothstep(0.0, max(v.color2.x, 0.001), inset.x);
+        let bottom = smoothstep(0.0, max(v.color2.y, 0.001), v.a.y - v.uv.y);
         k = clamp(0.5 - box(v.uv, v.a.xy, v.a.z) / unit, 0.0, 1.0) * c.a;
+        if v.color2.x > 0.0 { k *= sides; }
+        if v.color2.y > 0.0 { k *= bottom; }
     } else if kind < 3.5 {
         let l = light(v);
         return vec4f(l.rgb * l.a, l.a);

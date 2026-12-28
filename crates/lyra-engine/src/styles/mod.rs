@@ -28,6 +28,13 @@ pub struct StyleInfo {
     pub scene: bool,
 }
 
+impl StyleInfo {
+    /// Moves with the beat, so it is worth listening for one.
+    pub fn hears(&self) -> bool {
+        matches!(self.id, "record" | "rose" | "neon" | "solo")
+    }
+}
+
 pub static STYLES: &[StyleInfo] = &[
     StyleInfo { id: "butter", name: "Butter", group: "Kinetic", about: "Short phrases glide in letter by letter, with icons and a passing light.", draw: butter::draw, scene: false },
     StyleInfo { id: "ship", name: "Ship", group: "Kinetic", about: "Words land one by one on a wall of type that drifts in 3D.", draw: kinetic::ship, scene: false },
