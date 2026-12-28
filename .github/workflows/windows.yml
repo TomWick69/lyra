@@ -38,3 +38,36 @@ jobs:
         with:
           name: shots
           path: shots
+  # The same program built on Linux, then run on Windows.
+  cross:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
+      - run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-gnu
+          rustup default 1.100.1
+          sudo apt-get update -qq && sudo apt-get install -y -qq mingw-w64 >/dev/null
+          cargo fetch --locked
+      - run: tools/check/cross.sh
+      - run: mkdir -p out/examples && cd target/cross/x86_64-pc-windows-gnu/release && cp Lyra.exe "$OLDPWD/out/" && cp examples/fake_player.exe "$OLDPWD/out/examples/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lyra-from-Linux
+          path: out
+  cross-check:
+    needs: cross
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
+      - uses: actions/download-artifact@v4
+        with:
+          name: Lyra-from-Linux
+          path: bin
+      - run: (Get-FileHash bin/Lyra.exe).Hash
+      - shell: powershell
+        timeout-minutes: 6
+        run: tools/check/windows.ps1 -Bin bin -Out shots

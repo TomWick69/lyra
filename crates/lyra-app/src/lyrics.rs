@@ -318,4 +318,35 @@ mod tests {
         assert!(s.cached(&want()).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// Asks the real sites: `cargo test -p lyra-app live -- --ignored --nocapture`.
+    /// The word-timed lyrics must start their lines when the line-timed ones do.
+    #[test]
+    #[ignore = "needs the internet"]
+    fn live_sources_agree_on_the_time() {
+        for (artist, title, duration) in
+            [("The Weeknd", "Blinding Lights", 200.0), ("Queen", "Bohemian Rhapsody", 354.0), ("Rick Astley", "Never Gonna Give You Up", 213.0)]
+        {
+            let t = Track { title: title.into(), artist: artist.into(), album: String::new(), duration };
+            let words = netease(&t).unwrap().into_iter().filter(|f| f.score >= ACCEPT).max_by(|a, b| a.score.total_cmp(&b.score)).unwrap();
+            let (lines, _) = lrclib(&t).unwrap();
+            let lines = lines.into_iter().filter(|f| f.lyrics.sync == Sync::Line).max_by(|a, b| a.score.total_cmp(&b.score)).unwrap();
+            // For each line, how far the nearest one with the same words is.
+            let mut off: Vec<f64> = words
+                .lyrics
+                .lines
+                .iter()
+                .filter_map(|w| {
+                    let same = |l: &&lyra_core::Line| matcher::similarity(&l.text(), &w.text()) > 0.85;
+                    lines.lyrics.lines.iter().filter(same).map(|l| w.start - l.start).min_by(|a, b| a.abs().total_cmp(&b.abs()))
+                })
+                .collect();
+            off.sort_by(f64::total_cmp);
+            let mid = off[off.len() / 2];
+            println!("{title}: {} of {} lines matched, {mid:+.2} s apart in the middle, {:+.2} to {:+.2}", off.len(), words.lyrics.lines.len(), off[off.len() / 10], off[off.len() * 9 / 10]);
+            let chosen = Store { web: true, ..Store::new(&std::env::temp_dir().join("lyra-live")) }.find(&t, true);
+            assert!(matches!(chosen, Outcome::Found(l) if l.sync == Sync::Word), "{title}");
+            assert!(mid.abs() < 1.0, "{title}: {mid}");
+        }
+    }
 }

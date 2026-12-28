@@ -55,7 +55,7 @@ All of them can be changed in Settings.
 cargo build --release -p lyra-app
 ```
 
-on Windows with the Rust toolchain; the result is `target/release/Lyra.exe`.
+on Windows with the Rust toolchain; the result is `target/release/Lyra.exe`. `tools/check/cross.sh` builds it on Linux.
 
 | | |
 |---|---|
