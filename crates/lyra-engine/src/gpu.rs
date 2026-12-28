@@ -339,9 +339,32 @@ pub fn decode_cover(bytes: &[u8]) -> Option<Vec<u8>> {
     if w == 0 || h == 0 {
         return None;
     }
-    let side = w.min(h);
-    let img = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
+    let img = match branded(&img.to_rgba8()) {
+        Some((x, y, side)) => img.crop_imm(x, y, side, side),
+        None => {
+            let side = w.min(h);
+            img.crop_imm((w - side) / 2, (h - side) / 2, side, side)
+        }
+    };
     Some(img.resize_exact(COVER, COVER, image::imageops::FilterType::Triangle).to_rgba8().into_raw())
+}
+
+/// Spotify gives Windows a card with the cover inset at the top and its logo below.
+/// Finds the cover on such a card: left, top, side.
+fn branded(img: &image::RgbaImage) -> Option<(u32, u32, u32)> {
+    if img.dimensions() != (300, 300) {
+        return None;
+    }
+    // Both margins are one flat colour from top to bottom, and the same one.
+    let first = img.get_pixel(4, 4).0;
+    let flat = |x: u32, y: u32| {
+        let p = img.get_pixel(x, y).0;
+        (p[3] < 8 && first[3] < 8) || p.iter().zip(first).all(|(a, b)| a.abs_diff(b) < 10)
+    };
+    let margins = (0..300).step_by(6).all(|y| [4, 16, 28, 272, 284, 296].into_iter().all(|x| flat(x, y)));
+    // And there is a picture between them.
+    let art = (20..220).step_by(8).any(|y| !flat(150, y) || !flat(90, y) || !flat(210, y));
+    (margins && art).then_some((34, 1, 233))
 }
 
 /// Any picture as RGBA, with its width and height.
@@ -349,4 +372,29 @@ pub fn decode(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
     Some((img.into_raw(), w, h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+        let img = image::RgbaImage::from_fn(300, 300, |x, y| image::Rgba(f(x, y)));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn spotify_cards_are_cropped_to_the_cover() {
+        let art = |x: u32, y: u32| [200, (x % 200) as u8, (y % 200) as u8, 255];
+        for back in [[0, 0, 0, 0], [24, 24, 24, 255]] {
+            let card = png(|x, y| if (34..267).contains(&x) && (1..234).contains(&y) { art(x, y) } else { back });
+            let px = decode_cover(&card).unwrap();
+            assert!(px.chunks_exact(4).all(|p| p[0] > 190 && p[3] == 255));
+        }
+        // A real cover that fills the picture is left alone, and so is a flat one.
+        assert!(branded(&image::load_from_memory(&png(art)).unwrap().to_rgba8()).is_none());
+        assert!(branded(&image::RgbaImage::from_pixel(300, 300, image::Rgba([9, 9, 9, 255]))).is_none());
+    }
 }
