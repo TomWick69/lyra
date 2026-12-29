@@ -648,7 +648,8 @@ impl App {
                 // The first words of a song have no others to take the place of.
                 let cut = if old.round != m.round || old.edit.shots.is_empty() {
                     Cut { strength: s.within.moves * 0.7, ..Cut::new(Move::Focus) }
-                } else if jumped {
+                } else if jumped || old.edit.style(t) == m.edit.style(t) {
+                    // The same style, only the words are others, or those to come.
                     Cut { strength: 0.2, pace: 0.6, ..Cut::new(Move::Focus) }
                 } else {
                     self.picks += 1;

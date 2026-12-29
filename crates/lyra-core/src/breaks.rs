@@ -28,7 +28,8 @@ pub(crate) fn alike(a: &[String], b: &[String]) -> bool {
         return true;
     }
     let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
-    long.len() > 3 && short.iter().filter(|w| long.contains(w)).count() * 4 >= long.len() * 3
+    let most = (long.len() * 3).div_ceil(4);
+    long.len() > 3 && short.len() >= most && short.iter().filter(|w| long.contains(w)).count() >= most
 }
 
 /// Which lines are alike, and how long that goes on from there, and has been going on.
@@ -108,14 +109,13 @@ pub fn signs(song: &Song, hints: &Hints) -> Vec<[f32; SIGNS]> {
                 return [0.0; SIGNS];
             }
             // Runs of lines that come back: one that begins here, one that has just ended, and one
-            // that goes on. Those close by are a refrain within a verse, as likely as not.
+            // that goes on. Those close by are a refrain within a verse, as likely as not. What
+            // comes back may begin with the song, or end with it.
             let (mut opens, mut closes, mut goes) = ([0.0f32; 2], [0.0f32; 2], [0.0f32; 2]);
-            for j in 1..n {
-                if j == i {
-                    continue;
-                }
+            for j in (0..=n).filter(|j| *j != i) {
                 let far = (i.abs_diff(j) > 5) as usize;
-                let (on, back) = (again.on(i, j), again.back(i - 1, j - 1));
+                let on = if j < n { again.on(i, j) } else { 0 };
+                let back = if j > 0 { again.back(i - 1, j - 1) } else { 0 };
                 let much = |k: usize| k.min(6) as f32 / 6.0;
                 match (back, on) {
                     (0, 0) => {}

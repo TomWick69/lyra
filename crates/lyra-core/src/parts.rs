@@ -158,8 +158,10 @@ pub struct Part {
 
 /// How sure one has to be that a stanza begins with a line.
 const SURE: f32 = 0.45;
-/// After this long a stretch in which nobody has marked anything, one looks more closely.
-const LONG: f64 = 48.0;
+/// After this long a stretch in which none does, one looks more closely: sooner where nobody has
+/// marked them than where everybody has. Then less will do, but never nothing at all.
+const LONG: [f64; 2] = [48.0, 80.0];
+const LESS: f32 = 0.4;
 
 impl Song {
     /// The parts of the song, one after another: at least one if it has any lines.
@@ -172,14 +174,16 @@ impl Song {
             return Vec::new();
         }
         let texts: Vec<Vec<String>> = (0..n).map(|l| words(&self.line_text(l))).collect();
-        let sure = if by.verses { sure(self, hints) } else { vec![0.0; n] };
+        let guess = crate::breaks::likely(self, hints);
+        let known = known(&self.lines);
+        let sure = if by.verses { sure(&self.lines, &guess, known) } else { vec![0.0; n] };
         let hands = |i: usize| by.singers && hands_over(&self.lines, i);
         // Whoever comes in a line or two before a verse begins, or after, does so with the verse.
         let around = |i: usize| i.saturating_sub(2)..(i + 3).min(n);
         let alone = |i: usize| hands(i) && !around(i).any(|k| sure[k] >= SURE);
         let mut starts: Vec<usize> = std::iter::once(0).chain((1..n).filter(|i| sure[*i] >= SURE || alone(*i))).collect();
         if by.verses {
-            part_long_ones(&self.lines, &sure, &mut starts);
+            part_long_ones(&self.lines, &guess, LONG[known as usize], &mut starts);
         }
         let ends = starts.iter().skip(1).copied().chain([n]);
         let mut stanzas: Vec<Part> = starts
@@ -222,45 +226,43 @@ fn breaths(lines: &[SongLine]) -> Vec<f64> {
     (0..lines.len()).map(|i| if i > 0 { gap(i) - usual } else { 0.0 }).collect()
 }
 
-/// How sure it is that a stanza begins with each line: what those who wrote the song down say,
-/// and what the song itself gives away where they are silent or do not agree.
-fn sure(song: &Song, hints: &Hints) -> Vec<f32> {
-    let lines = &song.lines;
+/// Whether those who wrote a song down have marked where its stanzas begin.
+fn known(lines: &[SongLine]) -> bool {
     let marks: Vec<usize> = (1..lines.len()).filter(|i| lines[*i].opens.is_some()).collect();
     let named = lines.iter().filter(|l| l.opens.is_some_and(|o| o != Section::Any)).count() > 1;
-    let known = named || crate::versions::sound(&marks, lines.len());
+    named || crate::versions::sound(&marks, lines.len())
+}
+
+/// How sure it is that a stanza begins with each line: what those who wrote the song down say,
+/// and what the song itself gives away where they are silent or do not agree.
+fn sure(lines: &[SongLine], guess: &[f32], known: bool) -> Vec<f32> {
     let breath = breaths(lines);
-    crate::breaks::likely(song, hints)
-        .into_iter()
-        .enumerate()
-        .map(|(i, guess)| {
-            let l = &lines[i];
-            let said = match l.opens {
-                _ if l.agreed > 0.0 => l.agreed,
-                Some(_) if known => 1.0,
-                _ => 0.0,
-            };
-            // Nobody is in the middle of a verse when nobody has sung for a while.
-            let silence = ((breath[i] - 3.5) / 3.0).clamp(0.0, 0.9) as f32;
-            let sure = if known { said + 0.3 * (guess - 0.5) } else { guess - 0.1 };
-            sure.max(silence).clamp(0.0, 1.0)
-        })
-        .collect()
+    let sure = |(i, guess): (usize, &f32)| {
+        let l = &lines[i];
+        let said = match l.opens {
+            _ if l.agreed > 0.0 => l.agreed,
+            Some(_) if known => 1.0,
+            _ => 0.0,
+        };
+        // Nobody is in the middle of a verse when nobody has sung for a while.
+        let silence = ((breath[i] - 3.5) / 3.0).clamp(0.0, 0.9) as f32;
+        let sure = if known { said + 0.3 * (guess - 0.5) } else { guess - 0.1 };
+        sure.max(silence).clamp(0.0, 1.0)
+    };
+    guess.iter().enumerate().map(sure).collect()
 }
 
 /// Parts what goes on for very long without a mark, but only where something speaks for it.
-fn part_long_ones(lines: &[SongLine], sure: &[f32], starts: &mut Vec<usize>) {
-    let breath = breaths(lines);
+fn part_long_ones(lines: &[SongLine], guess: &[f32], most: f64, starts: &mut Vec<usize>) {
     let mut k = 0;
     while k < starts.len() {
         let (a, b) = (starts[k], starts.get(k + 1).copied().unwrap_or(lines.len()));
         let (from, to) = (lines[a].start, lines[b - 1].end);
         let fits = |i: &usize| lines[*i].start - from > 14.0 && to - lines[*i].start > 14.0;
-        let says = |i: usize| sure[i].max(0.0) as f64 + (breath[i] * 0.4).clamp(0.0, 0.8);
         // The nearer to the middle the better.
-        let good = |i: usize| says(i) - 0.4 * ((lines[i].start - from) / (to - from) - 0.5).abs();
-        let at = (a + 1..b).filter(fits).filter(|i| says(*i) > 0.42).max_by(|x, y| good(*x).total_cmp(&good(*y)));
-        match at.filter(|_| to - from > LONG) {
+        let good = |i: usize| guess[i] as f64 - 0.4 * ((lines[i].start - from) / (to - from) - 0.5).abs();
+        let at = (a + 1..b).filter(fits).filter(|i| guess[*i] >= LESS).max_by(|x, y| good(*x).total_cmp(&good(*y)));
+        match at.filter(|_| to - from > most) {
             Some(i) => starts.insert(k + 1, i),
             None => k += 1,
         }
@@ -516,6 +518,25 @@ mod tests {
             assert_eq!(parts.iter().map(|p| p.kind).collect::<Vec<_>>(), [Verse, Chorus, Verse, Chorus, Bridge, Chorus]);
             assert_eq!(parts.iter().map(|p| p.tune).collect::<Vec<_>>(), [0, 1, 2, 1, 4, 1]);
             assert_eq!(s.parts(By { verses: false, singers: true }, &Hints::default()).len(), 1);
+        }
+    }
+
+    /// Verses and choruses of four lines, with nothing to mark them. What comes back begins with
+    /// the song, or ends with it.
+    #[test]
+    fn a_chorus_may_begin_the_song_or_end_it() {
+        use Section::*;
+        let chorus = ["carry me over, carry me home", "two little rivers running as one", "carry me over, never alone", "all the way down to the sun"];
+        let verse = |part: usize, k: usize| ["ba", "lo", "mi", "ru", "ne"].map(|w| format!("{}{}{w}", ["s", "t", "v"][part], ["a", "e", "i", "o"][k])).join(" ");
+        for (first, many) in [(1, 4), (0, 4), (1, 5), (0, 5)] {
+            let line = |i: usize| {
+                let text = if (i / 4 + first).is_multiple_of(2) { chorus[i % 4].to_string() } else { verse(i / 8, i % 4) };
+                format!("[00:{:05.2}]{text}\n", 0.5 + i as f64 * 2.6 + (i / 4) as f64 * 0.6)
+            };
+            let parts = song(&(0..many * 4).map(line).collect::<String>()).parts(ALL, &Hints::default());
+            let is: Vec<_> = parts.iter().map(|p| (p.lines.clone(), p.kind == Chorus)).collect();
+            let want: Vec<_> = (0..many).map(|p| (p * 4..p * 4 + 4, (p + first).is_multiple_of(2))).collect();
+            assert_eq!(is, want);
         }
     }
 

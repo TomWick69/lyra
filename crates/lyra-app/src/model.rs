@@ -921,7 +921,7 @@ mod tests {
         assert_eq!(STYLES[m.style_now(at(demo::LENGTH + 8.0))].id, "wall");
         m.settings.within.words = false;
         m.plan(at(demo::LENGTH + 9.0));
-        assert!(!ids(&m)[1..].contains(&"web") && ids(&m).len() == 4, "{:?}", ids(&m));
+        assert!(ids(&m)[..2] == ["neon", "wall"] && !ids(&m).contains(&"web") && ids(&m).len() == 5, "{:?}", ids(&m));
     }
 
     #[test]

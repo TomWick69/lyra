@@ -16,6 +16,10 @@ jobs:
           GIT_DEFAULT_HASH: sha256 # this repository's object format
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
+      # Whether Apple's search answers in the way that Lyra reads. It is not ours, so nothing fails
+      # if it does not.
+      - run: cargo test --locked -p lyra-app live_genres -- --ignored --nocapture
+        continue-on-error: true
   app:
     runs-on: windows-latest
     steps:

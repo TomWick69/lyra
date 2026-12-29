@@ -27,6 +27,15 @@ pub(crate) struct Piece {
     pub cue: bool,
 }
 
+/// What was on when a line began, which stays that way whatever comes to be known of the song.
+pub(crate) struct Was {
+    pub style: usize,
+    /// How much was going on, if any of it has been seen.
+    pub level: Option<f32>,
+    pub said: Option<String>,
+    pub cue: bool,
+}
+
 /// What a style has to suit.
 struct Scene {
     /// How much is going on, and how glad it is, from 0 to 1.
@@ -132,34 +141,36 @@ pub fn fitting(v: &Vibe, now: usize, seed: usize) -> usize {
     all().filter(fine).max_by(|a, b| worth(*a).total_cmp(&worth(*b))).unwrap_or(now)
 }
 
-/// Which lines are played in which style, in order. Parts that are `fixed` have theirs.
-pub(crate) fn pieces(b: &Brief, parts: &[Part], fixed: &[Option<usize>]) -> Vec<Piece> {
+/// Which lines are played in which style, in order. For the first of them it is known what was on.
+pub(crate) fn pieces(b: &Brief, parts: &[Part], was: &[Was]) -> Vec<Piece> {
     let mentions = topics::mentions(b.song);
     let scenes = scenes(b, parts, &mentions);
     let listed: Vec<usize> = b.list.iter().copied().filter(|i| *i < STYLES.len()).collect();
     let from = if b.within.pick == Pick::Listed && !listed.is_empty() { listed } else { all().collect() };
-    let mut styles = cast(b, parts, &scenes, &from, fixed);
+    // A part that has begun goes on in the style that it had last, but for a cue.
+    let last = |p: &Part| p.lines.clone().rev().filter_map(|l| was.get(l)).find(|w| !w.cue).map(|w| w.style);
+    let fixed: Vec<Option<usize>> = parts.iter().map(last).collect();
+    let mut styles = cast(b, parts, &scenes, &from, &fixed);
     let mut called = Vec::new();
     if b.within.words {
-        called = cues(b, parts, &scenes, &from, &styles, &mentions);
-        if honour(b, parts, &scenes, &from, fixed, &called, &mut styles) {
-            called = cues(b, parts, &scenes, &from, &styles, &mentions);
+        called = cues(b, parts, &scenes, &from, &styles, &mentions, was);
+        if honour(b, parts, &scenes, &from, &fixed, &called, &mut styles) {
+            called = cues(b, parts, &scenes, &from, &styles, &mentions, was);
         }
     }
     let mut out: Vec<Piece> = Vec::new();
     for (i, p) in parts.iter().enumerate() {
-        let said = why(b, &scenes[i], &STYLES[styles[i]], &mentions, p.lines.clone());
-        let own = |lines: Range<usize>| Piece { lines, part: i, style: styles[i], level: scenes[i].level, said: said.clone(), cue: false };
-        let mut at = p.lines.start;
-        for c in called.iter().filter(|c| c.part == i) {
-            if c.lines.start > at {
-                out.push(own(at..c.lines.start));
+        let level = scenes[i].level;
+        let own = Piece { lines: 0..0, part: i, style: styles[i], level, said: why(b, &scenes[i], &STYLES[styles[i]], &mentions, p.lines.clone()), cue: false };
+        for l in p.lines.clone() {
+            let now = match was.get(l) {
+                Some(w) => Piece { style: w.style, level: w.level.unwrap_or(level), said: w.said.clone(), cue: w.cue, ..own.clone() },
+                None => called.iter().find(|c| c.lines.contains(&l)).unwrap_or(&own).clone(),
+            };
+            match out.last_mut().filter(|o| (o.part, o.style, o.cue) == (i, now.style, now.cue)) {
+                Some(o) => o.lines.end = l + 1,
+                None => out.push(Piece { lines: l..l + 1, ..now }),
             }
-            at = c.lines.end;
-            out.push(c.clone());
-        }
-        if at < p.lines.end {
-            out.push(own(at..p.lines.end));
         }
     }
     out
@@ -205,9 +216,10 @@ fn cast(b: &Brief, parts: &[Part], scenes: &[Scene], from: &[usize], fixed: &[Op
     let near = if b.within.pick == Pick::Listed { 0.6 } else { 0.3 };
     // Every song begins in the style that is set. When that beginning comes back, it does so in
     // one that suits it, and so does a chorus with which a song begins.
-    let early = n > 1 && fixed[0].is_none() && (1..n).any(|k| same(0, k)) && (chorus(0) || fit(0, b.home) < best(0, from) - near);
+    let first = fixed[0].unwrap_or(b.home);
+    let early = n > 1 && (1..n).any(|k| same(0, k)) && (chorus(0) || fit(0, first) < best(0, from) - near);
     let mut out = fixed.to_vec();
-    out[0] = out[0].or(Some(b.home));
+    out[0] = Some(first);
     // The chorus is what everybody waits for, so it has the first choice.
     let order: Vec<usize> = (0..n).filter(|i| chorus(*i)).chain((0..n).filter(|i| !chorus(*i))).collect();
     for i in order {
@@ -217,8 +229,8 @@ fn cast(b: &Brief, parts: &[Part], scenes: &[Scene], from: &[usize], fixed: &[Op
         let beside: Vec<usize> = [i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|k| *out.get(k)?).collect();
         // Those that have a style, but for what comes back of it.
         let others = |s: usize| (0..n).filter(move |k| !(early && *k == 0) && !same(i, *k)).filter(|k| out[*k] == Some(s)).collect::<Vec<_>>();
-        // What comes back comes back in the same style.
-        let known = (0..n).filter(|k| !(early && *k == 0) && same(i, *k)).find_map(|k| out[k]);
+        // What comes back comes back in the style that it had last.
+        let known = (0..i).rev().chain(i + 1..n).filter(|k| !(early && *k == 0) && same(i, *k)).find_map(|k| out[k]);
         if let Some(s) = known.filter(|s| !beside.contains(s)) {
             out[i] = Some(s);
             continue;
@@ -272,8 +284,8 @@ fn honour(b: &Brief, parts: &[Part], scenes: &[Scene], from: &[usize], fixed: &[
     any
 }
 
-/// The moments in which words call for a style of their own, in the order they are sung.
-fn cues(b: &Brief, parts: &[Part], scenes: &[Scene], from: &[usize], styles: &[usize], mentions: &[Mention]) -> Vec<Piece> {
+/// The moments in which words call for a style of their own, those that have begun among them.
+fn cues(b: &Brief, parts: &[Part], scenes: &[Scene], from: &[usize], styles: &[usize], mentions: &[Mention], was: &[Was]) -> Vec<Piece> {
     let lines = &b.song.lines;
     let start = |l: usize| lines[l].start;
     // When a line has been over for a moment, or the next begins.
@@ -290,6 +302,17 @@ fn cues(b: &Brief, parts: &[Part], scenes: &[Scene], from: &[usize], styles: &[u
         let best = pairs.filter(fits).max_by(|x, y| loud(*x).total_cmp(&loud(*y)).then(off(&STYLES[y.0], level).total_cmp(&off(&STYLES[x.0], level))))?;
         Some((best.0, loud(best), best.2))
     };
+    // Those that have begun.
+    let mut out: Vec<Piece> = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        for (l, w) in p.lines.clone().filter_map(|l| Some((l, was.get(l)?))).filter(|w| w.1.cue) {
+            match out.last_mut().filter(|o| (o.part, o.style, o.lines.end) == (i, w.style, l)) {
+                Some(o) => o.lines.end = l + 1,
+                None => out.push(Piece { lines: l..l + 1, part: i, style: w.style, level: scenes[i].level, said: w.said.clone(), cue: true }),
+            }
+        }
+    }
+    let begun = |at: &Range<usize>, style: usize| was.iter().take(at.end).skip(at.start).any(|w| w.cue && w.style == style);
     // Each with how loud it is, and the line that calls for it: the same line always brings the same.
     let mut found: Vec<(Piece, f32, Vec<String>)> = Vec::new();
     for (i, p) in parts.iter().enumerate() {
@@ -297,11 +320,11 @@ fn cues(b: &Brief, parts: &[Part], scenes: &[Scene], from: &[usize], styles: &[u
         if STYLES[styles[i]].odd > 0.0 && scenes[i].reason(&STYLES[styles[i]]) > 0.2 {
             continue;
         }
-        let mut told = 0..0;
+        let mut told = (0..0, 0);
         for l in p.lines.clone() {
             let Some((style, much, m)) = calls(i, l).filter(|c| c.0 != styles[i]) else { continue };
             // Said again while it is on.
-            if told.contains(&l) && found.last().is_some_and(|f| f.0.style == style) {
+            if told.0.contains(&l) && told.1 == style {
                 continue;
             }
             let mut at = l..l + 1;
@@ -313,7 +336,7 @@ fn cues(b: &Brief, parts: &[Part], scenes: &[Scene], from: &[usize], styles: &[u
             while at.start > p.lines.start && long(&at) < GLANCE {
                 at.start -= 1;
             }
-            told = at.clone();
+            told = (at.clone(), style);
             if start(at.start) - start(p.lines.start) < REST {
                 at.start = p.lines.start;
             }
@@ -325,7 +348,9 @@ fn cues(b: &Brief, parts: &[Part], scenes: &[Scene], from: &[usize], styles: &[u
             // The song begins in its own style, and what is on before or after it does not come.
             let before = at.start == p.lines.start && (i == 0 || styles[i - 1] == style);
             let after = at.end == p.lines.end && styles.get(i + 1) == Some(&style);
-            if !whole && !before && !after && long(&at) >= GLANCE * 0.8 {
+            // What did not come when it was time does not come late.
+            let missed = at.start < was.len() && !begun(&at, style);
+            if !whole && !before && !after && !missed && long(&at) >= GLANCE * 0.8 {
                 let piece = Piece { lines: at, part: i, style, level: scenes[i].level, said: Some(spoken(b.song, m)), cue: true };
                 found.push((piece, much, words(&b.song.line_text(l))));
             }
@@ -335,14 +360,14 @@ fn cues(b: &Brief, parts: &[Part], scenes: &[Scene], from: &[usize], styles: &[u
     let mut order: Vec<usize> = (0..found.len()).collect();
     order.sort_by(|x, y| found[*y].1.total_cmp(&found[*x].1).then(x.cmp(y)));
     let sung: f64 = lines.iter().map(|l| l.end - l.start).sum();
-    let mut out: Vec<Piece> = Vec::new();
     let mut done: Vec<(usize, &Vec<String>)> = Vec::new();
+    // The styles of those that have had their turn.
+    let mut had: Vec<usize> = Vec::new();
     for i in order {
         let key = (found[i].0.style, &found[i].2);
         // A song with money in every line has it on the screen a few times, not all the time.
         let often = OFTEN[STYLES[key.0].shows.iter().all(|s| s.1 < 1.0) as usize];
-        let there = |out: &Vec<Piece>| out.iter().filter(|p| p.style == key.0).count();
-        if done.contains(&key) || there(&out) * 2 >= often {
+        if done.contains(&key) || had.iter().filter(|s| **s == key.0).count() * 2 >= often {
             continue;
         }
         done.push(key);
@@ -351,13 +376,16 @@ fn cues(b: &Brief, parts: &[Part], scenes: &[Scene], from: &[usize], styles: &[u
                 let (first, then) = if o.lines.start < piece.lines.start { (o, piece) } else { (piece, o) };
                 start(then.lines.start) - over(first.lines.end - 1).min(start(then.lines.start)) > APART[(o.part == piece.part) as usize]
             };
+            let there = out.iter().filter(|p| p.style == key.0).count();
             let much = out.iter().chain([piece]).map(|p| long(&p.lines)).sum::<f64>();
-            if out.len() < 6 && there(&out) < often && out.iter().all(clear) && much < sung * SHARE {
+            if piece.lines.start < was.len() {
+                had.push(key.0);
+            } else if out.len() < 6 && there < often && out.iter().all(clear) && much < sung * SHARE {
+                had.push(key.0);
                 out.push(piece.clone());
             }
         }
     }
-    out.sort_by_key(|p| p.lines.start);
     out
 }
 
@@ -430,22 +458,40 @@ mod tests {
 
     #[test]
     fn nothing_that_has_been_on_changes() {
-        let s = song("Here", &[(2, 2, "walking into spiderwebs"), (4, 3, "counting stars above the house"), (6, 2, "money on the floor"), (6, 5, "pick up the phone")]);
+        // What is said comes with the first line of a part, in the middle of one, and with its last.
+        let s = song("Here", &[(2, 0, "walking into spiderwebs"), (4, 3, "counting stars above the house"), (6, 2, "money on the floor"), (6, 5, "pick up the phone")]);
         let vibe = Vibe::of(&s, None);
         // Word of what kind of song it is may come at any time.
         let others = [Vibe { energy: 0.2, joy: 0.2, genres: vec![Genre::Folk], ..vibe.clone() }, Vibe { energy: 0.9, joy: 0.6, genres: vec![Genre::Metal], ..vibe.clone() }];
         let within = Within::default();
-        let brief = |vibe| Brief { song: &s, vibe, within: &within, home: 0, list: &[], seed: 4 };
-        let first = Edit::plan(&brief(&vibe), None, false);
-        assert!(first.shots.iter().filter(|s| s.said.is_some()).count() > 1);
-        for t in (0..155).map(f64::from) {
-            assert_eq!(Edit::plan(&brief(&vibe), Some((&first, t)), false).styles().collect::<Vec<_>>(), first.styles().collect::<Vec<_>>(), "{t}");
-            for other in &others {
-                let later = Edit::plan(&brief(other), Some((&first, t)), false);
-                let on = |e: &Edit, t: f64| STYLES[e.shots[e.at(t)].style].id;
-                for x in (0..=t as usize * 4).map(|x| x as f64 * 0.25) {
-                    assert_eq!(on(&later, x), on(&first, x), "at {x} of {t}");
+        let looks = |e: &Edit| e.shots.iter().map(|s| (s.style, s.from, s.said.clone(), s.level, s.cut.how, s.cut.pace)).collect::<Vec<_>>();
+        for seed in 0..6 {
+            let brief = |vibe| Brief { song: &s, vibe, within: &within, home: 0, list: &[], seed };
+            let first = Edit::plan(&brief(&vibe), None, false);
+            assert!(first.shots.iter().filter(|s| s.cue).count() > 1 && first.shots.iter().any(|w| w.cue && w.said.as_deref() == Some("spiderwebs")));
+            for t in (0..312).map(|t| t as f64 * 0.5) {
+                assert_eq!(looks(&Edit::plan(&brief(&vibe), Some((&first, t)), false)), looks(&first), "{t}");
+                for other in &others {
+                    let later = Edit::plan(&brief(other), Some((&first, t)), false);
+                    for x in (0..=t as usize * 4).map(|x| x as f64 * 0.25).chain([t]) {
+                        assert_eq!(later.style(x), first.style(x), "at {x} of {t}");
+                    }
+                    assert!(later.agrees(&first, t));
+                    let ((was, now, x), (_, is, y)) = (first.around(t).unwrap(), later.around(t).unwrap());
+                    // The cut that is on goes on, and so does the camera. The first words have not come at 4.4.
+                    assert!(t < 4.5 || x > now.cut.after() || (now.cut.how, now.cut.pace, x) == (is.cut.how, is.cut.pace, y), "{t}: {} {}", was.style, now.style);
+                    assert!(t < 4.5 || first.shots[first.at(t)].level == later.shots[later.at(t)].level, "{t}");
+                    // Whoever is in the web when word comes has all of it.
+                    if let Some(i) = Some(first.at(t)).filter(|i| first.shots[*i].cue) {
+                        assert_eq!(later.shots[later.at(t)].song.lines.len(), first.shots[i].song.lines.len());
+                        assert!(later.shots[later.at(t)].cue && later.shots[later.at(t) + 1].from == first.shots[i + 1].from);
+                    }
                 }
+            }
+            // And if it comes before the second part, it is as if everybody had known all along.
+            for other in &others {
+                let known = Edit::plan(&brief(other), None, false);
+                assert_eq!(Edit::plan(&brief(other), Some((&first, 9.0)), false).styles().collect::<Vec<_>>(), known.styles().collect::<Vec<_>>());
             }
         }
     }

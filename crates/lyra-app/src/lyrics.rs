@@ -955,6 +955,17 @@ mod tests {
     }
 
     /// Asks the real sites: `cargo test -p lyra-app live -- --ignored --nocapture`.
+    /// Whether Apple still answers in the way that Lyra reads.
+    #[test]
+    #[ignore = "needs the internet"]
+    fn live_genres_are_read() {
+        for (artist, title, duration) in [("Rick Astley", "Never Gonna Give You Up", 213.0), ("Arijit Singh", "Kesariya", 268.0)] {
+            let genre = apple_genre(&Track { title: title.into(), artist: artist.into(), duration, ..Default::default() });
+            println!("{artist}: {title}: {genre:?}");
+            assert!(genre.unwrap().is_some_and(|g| lyra_core::Genre::read(&g).is_some()));
+        }
+    }
+
     /// Whatever is chosen must start its lines when most versions of the song do.
     #[test]
     #[ignore = "needs the internet"]

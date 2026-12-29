@@ -1,7 +1,7 @@
 //! The edit of a song: which style plays which part of it, and the cuts from one to the next.
 //! Planned once, before it is needed, and the same however often a part is played.
 
-use crate::cast::{pieces, Piece};
+use crate::cast::{pieces, Piece, Was};
 use crate::cut::{Cut, Move};
 use crate::ease::hash;
 use crate::styles::{index, Quiet, STYLES};
@@ -24,6 +24,8 @@ pub struct Shot {
     pub level: f32,
     /// The words that called for its style, if any did.
     pub said: Option<String>,
+    /// Whether it is only there for these words, for a moment, and not for the part.
+    pub cue: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -53,12 +55,15 @@ pub struct Leg<'a> {
     pub cut: Option<(&'a Cut, bool, f64)>,
 }
 
-/// A cut comes this long before the first word of the new part.
+/// A cut comes this long before the first word of the new part, and at the latest so long after it.
 const LEAD: f64 = 0.12;
+const LATE: f64 = 0.1;
 /// Nothing that is further ahead than this is on the screen yet, or hardly.
 const SOON: f64 = 4.0;
 /// Dust settles for so long after a part's last word, before something else is shown.
 const REST: f64 = 1.9;
+/// No cut begins sooner than this after one has heard of it.
+const SUDDEN: f64 = 0.6;
 
 impl Edit {
     /// All of it in one style.
@@ -67,35 +72,26 @@ impl Edit {
             return Edit::default();
         }
         let cut = Cut::new(Move::Focus);
-        Edit { shots: vec![Shot { style, song: song.clone(), kind: Section::Any, from: f64::MIN, cut, level, said: None }] }
+        Edit { shots: vec![Shot { style, song: song.clone(), kind: Section::Any, from: f64::MIN, cut, level, said: None, cue: false }] }
     }
 
     /// `old` is the edit until now, and how far into the song it was played: what has begun
     /// stays as it is, except that `picked` puts the style that is set in the part being played.
     pub fn plan(b: &Brief, old: Option<(&Edit, f64)>, picked: bool) -> Edit {
+        let old = old.filter(|o| !o.0.shots.is_empty());
         // Whoever wants one small line has work to do.
         let w = b.within;
         if !w.on || !(w.verses || w.singers || w.words) || STYLES[b.home].id == "caption" {
-            return Edit::plain(b.song, b.home, b.vibe.energy);
+            let now = old.map(|(old, t)| &old.shots[old.at(t)]).filter(|s| s.style == b.home);
+            return Edit::plain(b.song, b.home, now.map_or(b.vibe.energy, |s| s.level));
         }
         let parts = b.song.parts(By { verses: w.verses, singers: w.singers }, &b.vibe.hints);
         if parts.is_empty() {
             return Edit::default();
         }
-        // When a line is first heard of, and what was on then if it has been.
         let start = |line: usize| b.song.words[b.song.lines[line].words.start].start;
-        let old = old.filter(|o| !o.0.shots.is_empty());
-        let played = |line: usize| old.filter(|(_, t)| line == 0 || start(line) - 0.5 <= *t).map(|(old, _)| old.shots[old.at(start(line) + 0.01)].style);
-        let mut fixed: Vec<Option<usize>> = parts.iter().map(|p| played(p.lines.start)).collect();
-        if let Some(now) = fixed.iter().rposition(|f| f.is_some()).filter(|_| picked) {
-            fixed[now] = Some(b.home);
-        }
-        let mut pieces = pieces(b, &parts, &fixed);
-        let now = pieces.iter().rposition(|p| played(p.lines.start).is_some());
-        for (i, p) in pieces.iter_mut().enumerate().filter(|(i, _)| now.is_some_and(|n| *i <= n)) {
-            let was = if picked && Some(i) == now { Some(b.home) } else { played(p.lines.start) };
-            p.style = was.unwrap_or(p.style);
-        }
+        let was = old.map_or(Vec::new(), |(old, t)| begun(b, &parts, start, old, t, picked));
+        let pieces = pieces(b, &parts, &was);
         let mut shots: Vec<Shot> = Vec::new();
         let mut i = 0;
         while i < pieces.len() {
@@ -106,10 +102,23 @@ impl Edit {
             let mut song = b.song.slice(piece.lines.start..pieces[end - 1].lines.end);
             song.luck += b.seed.wrapping_mul(7919);
             let said = pieces[i..end].iter().find_map(|p| p.said.clone());
-            let mut shot = Shot { style: piece.style, song, kind: part.kind, from: f64::MIN, cut: Cut::new(Move::Focus), level: piece.level, said };
+            let cue = pieces[i..end].iter().all(|p| p.cue);
+            let mut shot = Shot { style: piece.style, song, kind: part.kind, from: f64::MIN, cut: Cut::new(Move::Focus), level: piece.level, said, cue };
             if let Some(before) = shots.last() {
-                shot.from = middle(b.song, &shot, before.style, start(piece.lines.start));
-                shot.cut = cut(b, part, piece, before, &shot, &shots);
+                let first = start(piece.lines.start);
+                shot.from = middle(b.song, &shot, before.style, first).max(before.from);
+                let same = |s: &&Shot| s.style == shot.style && (s.from - shot.from).abs() < 0.5;
+                let known = old.and_then(|(old, _)| old.shots.iter().find(same));
+                let t = old.map_or(f64::MIN, |o| o.1);
+                // A cut that nobody knew of does not come before it is known.
+                if known.is_none() && piece.lines.start >= was.len() {
+                    shot.from = shot.from.max((t + SUDDEN).min(first - LEAD));
+                }
+                // Nor does one change that has begun.
+                shot.cut = match known.filter(|s| s.from - s.cut.before() <= t) {
+                    Some(s) => s.cut,
+                    None => cut(b, part, piece, before, &shot, &shots),
+                };
             }
             shots.push(shot);
             i = end;
@@ -176,12 +185,39 @@ impl Edit {
     }
 }
 
+/// What was on when each line began, as far as they have. What is there for a few words stays for
+/// all of them.
+fn begun(b: &Brief, parts: &[Part], start: impl Fn(usize) -> f64, old: &Edit, t: f64, picked: bool) -> Vec<Was> {
+    let n = b.song.lines.len();
+    // The shot that every line was in. Lyrics may have come that are not quite the same.
+    let lines = || old.shots.iter().enumerate().flat_map(|(i, s)| s.song.lines.iter().map(move |l| (i, l.start)));
+    let same = lines().map(|l| l.1).eq(b.song.lines.iter().map(|l| l.start));
+    let shot: Vec<usize> = if same { lines().map(|l| l.0).collect() } else { (0..n).map(|l| old.at(start(l) + LATE + 0.01)).collect() };
+    // In a long break the next one may be on before it has any words.
+    let sung = (1..n).find(|l| start(*l) - 0.5 > t).unwrap_or(n);
+    let mut to = shot.iter().position(|s| *s == old.at(t)).map_or(sung, |l| sung.max(l + 1));
+    let now = shot[to - 1];
+    let part = parts.iter().find(|p| p.lines.contains(&(to - 1))).map_or(0..to, |p| p.lines.clone());
+    if old.shots[now].cue && b.within.words && !picked {
+        to = (to..part.end).find(|l| shot[*l] != now).unwrap_or(part.end);
+    }
+    let was = |line: usize| {
+        let s = &old.shots[shot[line]];
+        if picked && shot[line] == now && part.contains(&line) {
+            return Was { style: b.home, level: None, said: None, cue: false };
+        }
+        // Before the first word there is nothing to be seen of how much is going on.
+        Was { style: s.style, level: (line > 0 || start(0) - 0.5 <= t).then_some(s.level), said: s.said.clone(), cue: s.cue }
+    };
+    (0..to).map(was).collect()
+}
+
 /// When the cut to a shot should be.
 fn middle(song: &Song, shot: &Shot, before: usize, start: f64) -> f64 {
     let Some(over) = shot.song.before else { return start - LEAD };
     // The last word is not cut off, and the first is hardly late.
     let last = song.words[..].partition_point(|w| w.start < start).checked_sub(1).map_or(0.0, |i| song.words[i].start);
-    let soon = (start - LEAD).max(last + 0.22).min(start + 0.1);
+    let soon = (start - LEAD).max(last + 0.22).min(start + LATE);
     // In a long break the new one comes early if it has something to show, and the old one not.
     let shows = |s: usize| STYLES[s].quiet != Quiet::Plain;
     if start - over > 5.5 && shows(shot.style) && !shows(before) { over + REST } else { soon }
