@@ -340,7 +340,7 @@ impl Model {
     pub fn on_player(&mut self, e: Event) {
         let now = Instant::now();
         match e {
-            Event::Open(o) => self.open = o,
+            Event::Open(o) => (self.open, self.broken) = (o, None),
             Event::Broken(why) => self.broken = Some(why),
             Event::Playing(None) => {
                 self.playing = None;

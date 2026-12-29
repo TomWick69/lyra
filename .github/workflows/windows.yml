@@ -76,10 +76,6 @@ jobs:
   starts:
     needs: cross
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
         env:

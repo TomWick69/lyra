@@ -322,17 +322,24 @@ mod windows_media {
             wake();
             ok
         };
+        // While Windows is starting this may not be there yet, so ask again soon at first.
+        let mut wait = Duration::from_millis(200);
         let manager = loop {
             match Manager::RequestAsync().and_then(|r| r.join()) {
                 Ok(m) => break m,
                 Err(e) => {
-                    if !send(Event::Broken(e.message())) {
+                    if wait > Duration::from_secs(1) && !send(Event::Broken(e.message())) {
                         return;
                     }
-                    std::thread::sleep(Duration::from_secs(5));
+                    std::thread::sleep(wait);
+                    wait = (wait * 2).min(Duration::from_secs(5));
                 }
             }
         };
+        // It works after all.
+        if !send(Event::Open(vec![])) {
+            return;
+        }
         // Commands and system notifications arrive on one queue, so a change is
         // acted on at once and nothing is polled fast.
         let (tx, rx) = channel::<Msg>();

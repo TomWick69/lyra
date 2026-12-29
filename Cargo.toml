@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/lyra-core", "crates/lyra-engine", "crates/lyra-app"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 
 # Dependencies are optimised even in debug builds, or the animation preview crawls.
