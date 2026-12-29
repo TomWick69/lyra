@@ -32,7 +32,7 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
                 choice(ui, &skin, &mut g.glass, &[(true, "Glass"), (false, "Paint")])
             });
             if g.glass {
-                slide_row(ui, "Thickness", "", &mut g.thickness, 0.0..=1.0, percent);
+                slide_row(ui, "Thickness", "At 60% it is the glass of a Mac.", &mut g.glass_thickness, 0.0..=1.0, percent);
             }
         });
         group(ui, "Background", |ui| {

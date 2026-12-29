@@ -17,13 +17,15 @@ Within a song the style changes with every verse, chorus and singer, and the cam
 
 ![Five of the styles: Marquee, Stretch, Echo, Cylinder and Reveal](docs/portfolio.gif)
 
+![Magnetic Rose and Record, where words come out of the flower and off the needle](docs/magnetic.gif)
+
 ## Run it
 
-1. Download `Lyra.exe` from the [latest release](https://github.com/TomWick69/lyra/releases/latest). Windows 10 (1903 or later) or 11, 64-bit.
+1. Download Lyra from the [latest release](https://github.com/TomWick69/lyra/releases/latest). The version is in the file's name, and beside Lyra's own in its window. Windows 10 (1903 or later) or 11, 64-bit.
 2. Open it. Windows SmartScreen warns about any program that is not signed; choose **More info → Run anyway**.
 3. Play something. Lyrics appear by themselves.
 
-Closing the window leaves Lyra running by the clock. Turn it on and off with the switch in the window, the tray icon, or `Ctrl + Alt + L` from anywhere.
+Closing the window leaves Lyra running by the clock. Turn it on and off with the switch in the window, the tray icon, or `Ctrl + Alt + L` from anywhere. To update, open the newer file: it takes over from the one that is running, and keeps your settings.
 
 | Shortcut | |
 |---|---|
@@ -46,7 +48,7 @@ All of them can be changed in Settings.
 - **Colour.** Words and light take the colour the album cover is remembered by, song by song; or choose your own.
 - **Type.** Eight typefaces, or any font installed on the computer. Size, position, shadow, glow, opacity, icons and motion blur.
 - **Edge light.** Flow, music sync (listens to the beat of what is playing) or idle. The cover's colour, that of the words, one of your own or a gradient; thickness, glow, brightness and speed. It passes behind the taskbar, or over it, or keeps clear of it.
-- **Stage.** A full-screen scene like a lock screen: a clock with six faces, the date, what is playing, the light and the lyrics. The clock is made of glass as thick as you like, which bends what is behind it, catches the light, and flows from one minute into the next; or it is painted on. Behind it all the album art, its colours, a picture of your own or plain black, with blur, opacity and darkness to taste. It can also run as the screen saver, and can lock Windows when it closes.
+- **Stage.** A full-screen scene like a lock screen: a clock with six faces, the date, what is playing, the light and the lyrics. The clock is made of glass like that on the lock screen of a Mac: it lets through what is behind it, has a fine line of light along its edge, and flows from one minute into the next. Make it thicker or thinner, or have it painted on. The one you choose stays all song long, whatever the style. Behind it all the album art, its colours, a picture of your own or plain black, with blur, opacity and darkness to taste. It can also run as the screen saver, and can lock Windows when it closes.
 - **Displays.** Lyrics and light each have a switch per display. Both step aside for full-screen games and films, and while music is paused.
 - **Timing.** Shift lyrics earlier or later for one song or for all of them.
 - **Your own lyrics.** Drop an `.lrc` or `.ttml` file on the window, or keep files in the lyrics folder. If the wrong lyrics turn up, search and pick others.

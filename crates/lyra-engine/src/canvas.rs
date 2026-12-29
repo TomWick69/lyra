@@ -169,23 +169,25 @@ impl RectLook {
     }
 }
 
-/// Thick, clear glass with a round rim. The picture behind the stage shows through it, bent at
-/// the edges, and it catches the light.
+/// Glass as on a Mac: an even sheet with a round rim and a fine line of light along its edge.
+/// The picture behind the stage shows through it, bent at the rim.
 #[derive(Clone, Copy, Debug)]
 pub struct Glass {
     pub tint: Rgb,
     pub alpha: f32,
     /// How milky it is; 0 is as clear as water.
     pub milk: f32,
-    /// How much it scatters what is behind it. Letters are always clear.
+    /// How much it scatters what is behind it. Letters always do, a little.
     pub frost: f32,
-    /// 0 to 1.
+    /// 0 to 1. Above 0.6 it bulges and gathers light, and below 0 it is no glass, but only light
+    /// added to what is behind it.
     pub thick: f32,
     /// Where the light comes from, as an angle on the screen.
     pub lamp: f32,
     /// How much of the light is taken away from it.
     pub shade: f32,
-    /// How dark its own shadow is. Only for a [`pane`](Canvas::pane): letters always have one.
+    /// How dark its own shadow is. Only for a [`pane`](Canvas::pane): letters have one where it is
+    /// so bright behind them that they need it.
     pub shadow: f32,
 }
 

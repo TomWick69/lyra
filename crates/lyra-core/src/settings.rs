@@ -122,7 +122,7 @@ pub enum ClockFace {
     Flip,
     Dial,
     Words,
-    /// In the corner. Also used where a style needs the whole screen.
+    /// In the corner.
     Small,
 }
 
@@ -133,8 +133,8 @@ pub struct Stage {
     pub face: ClockFace,
     /// The clock is made of clear glass that bends what is behind it.
     pub glass: bool,
-    /// How thick that glass is, 0 to 1.
-    pub thickness: f32,
+    /// How thick that glass is, 0 to 1. At 0.6 it is that of a Mac.
+    pub glass_thickness: f32,
     /// The cover, title and progress in the corner.
     pub now_playing: bool,
     pub backdrop: Backdrop,
@@ -155,7 +155,7 @@ impl Default for Stage {
             clock: true,
             face: ClockFace::Classic,
             glass: true,
-            thickness: 0.6,
+            glass_thickness: 0.6,
             now_playing: true,
             backdrop: Backdrop::Art,
             picture: String::new(),
@@ -356,6 +356,7 @@ impl Settings {
         l.brightness = num(l.brightness, 0.05, 1.0, 1.0);
         l.speed = num(l.speed, 0.0, 1.0, 0.5);
         let g = &mut self.stage;
+        g.glass_thickness = num(g.glass_thickness, 0.0, 1.0, 0.6);
         g.blur = num(g.blur, 0.0, 1.0, 0.6);
         g.opacity = num(g.opacity, 0.0, 1.0, 0.85);
         g.darkness = num(g.darkness, 0.0, 1.0, 0.5);

@@ -45,7 +45,7 @@ fn petal(i: usize, dots: &mut Vec<Dot>) -> Petal {
     let long = lerp(0.5, 1.22, k.powf(0.8)) * (1.0 + 0.12 * (odd(i, 2) - 0.5));
     // How far it leans out at its foot, in its middle and at its rim.
     let lean = [lerp(0.55, 1.35, k), lerp(-0.16, 0.6, k.powf(1.3)), lerp(-0.25, 1.8, k.powf(1.6))];
-    let phase = odd(i, 3) * 6.28;
+    let phase = odd(i, 3) * TAU;
     let (start, rise) = (lerp(0.035, 0.14, k), lerp(0.1, -0.1, k));
     let net = Net::new(26, 40, |s, n| {
         // Its corners are round, and roll back further than its middle.

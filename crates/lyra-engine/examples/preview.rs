@@ -73,7 +73,7 @@ fn main() {
         opacity: share("opacity", day.opacity),
         darkness: share("dark", day.darkness),
         glass: !flag("solid"),
-        thickness: share("thick", day.thickness),
+        glass_thickness: share("thick", day.glass_thickness),
         ..day.clone()
     });
     let time: Vec<f64> = opt("time").unwrap_or("13:32:20").split(':').map(|n| n.parse().unwrap()).collect();

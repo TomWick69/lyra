@@ -763,6 +763,36 @@ impl Outline {
         out.sort_by(|p, q| p.0.total_cmp(&q.0));
     }
 
+    /// The edges that can be seen. Where contours overlap, parts of them are buried inside the
+    /// shape, and those are not its outline.
+    fn rim(&self) -> Vec<[Vec2; 2]> {
+        let mut out = Vec::with_capacity(self.segs.len());
+        let mut cuts = Vec::new();
+        for [a, b] in &self.segs {
+            let along = b - a;
+            // An edge can only change sides where another one crosses it, or ends on it.
+            cuts.clear();
+            cuts.extend([0.0, 1.0]);
+            for [c, d] in &self.segs {
+                let (other, off) = (d - c, c - a);
+                let turn = along.perp_dot(other);
+                let (here, there) = (off.perp_dot(other) / turn, off.perp_dot(along) / turn);
+                if here > 0.001 && here < 0.999 && (-0.01..=1.01).contains(&there) {
+                    cuts.push(here);
+                }
+            }
+            cuts.sort_by(f32::total_cmp);
+            let beside = along.perp().normalize_or_zero() * 0.002;
+            for part in cuts.windows(2) {
+                let mid = a + along * (part[0] + part[1]) * 0.5;
+                if self.inside(mid + beside) != self.inside(mid - beside) {
+                    out.push([a + along * part[0], a + along * part[1]]);
+                }
+            }
+        }
+        out
+    }
+
     fn fill(&self, spacing: f32) -> Vec<Vec2> {
         let Some((lo, hi)) = self.bounds() else { return vec![] };
         let mut out = Vec::new();
@@ -817,18 +847,7 @@ fn field(o: &Outline) -> Option<Bitmap> {
     if w == 0 || h == 0 || w > 600 || h > 600 {
         return None;
     }
-    // Overlapping contours leave edges buried inside the shape; those are not outline.
-    let eps = 0.002;
-    let edges: Vec<[Vec2; 2]> = o
-        .segs
-        .iter()
-        .filter(|s| {
-            let n = (s[1] - s[0]).perp().normalize_or_zero() * eps;
-            let m = (s[0] + s[1]) * 0.5;
-            o.inside(m + n) != o.inside(m - n)
-        })
-        .copied()
-        .collect();
+    let edges = o.rim();
     let place = |v: usize| (v as f32 + 0.5) / EM;
     // Which side of the outline each texel is on, a row at a time.
     let mut inside = vec![false; w * h];
@@ -985,6 +1004,34 @@ mod tests {
                     assert!((got.abs() - all.min(SPREAD)).abs() < 0.03, "{shape:?} at {p}: {got} is not {all}");
                 }
                 assert!(got.abs() <= SPREAD);
+            }
+        }
+    }
+
+    #[test]
+    fn strokes_that_overlap_leave_no_edge_inside() {
+        let mut t = Text::new();
+        for font in 0..(FACES.len() + EXTRA.len()) as FontId {
+            for letter in ('a'..='z').chain('A'..='Z').chain('0'..='9') {
+                let shape = t.shape(font, &letter.to_string()).letters[0].glyphs[0].0;
+                let o = t.outline(shape);
+                let rim = o.rim();
+                // Whether an edge has the letter on one side only, very close to it and further
+                // away. What is less than a hair wide does not matter.
+                let seen = |[a, b]: [Vec2; 2], part: f32| {
+                    let (at, beside) = (a.lerp(b, part), (b - a).perp().normalize_or_zero());
+                    [1e-4, 0.002, 0.004].map(|far| o.inside(at + beside * far) != o.inside(at - beside * far))
+                };
+                let long = |e: &&[Vec2; 2]| e[0].distance(e[1]) > 0.004;
+                for part in [0.08, 0.3, 0.5, 0.7, 0.92] {
+                    for e in rim.iter().filter(long) {
+                        assert!(seen(*e, part).contains(&true), "{letter} in font {font} has an edge inside: {e:?}");
+                    }
+                    for e in o.segs.iter().filter(long).filter(|e| !seen(**e, part).contains(&false)) {
+                        let kept = rim.iter().any(|r| seg_dist2(e[0].lerp(e[1], part), r) < 1e-8);
+                        assert!(kept, "{letter} in font {font} lost a part of {e:?}");
+                    }
+                }
             }
         }
     }
