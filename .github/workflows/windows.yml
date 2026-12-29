@@ -23,7 +23,9 @@ jobs:
         env:
           GIT_DEFAULT_HASH: sha256 # this repository's object format
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked -p lyra-app --bin Lyra --example fake_player
+      - run: cargo build --release --locked -p lyra-app -p lyra-engine --bin Lyra --example fake_player --example speed
+      # There is no graphics card here, so the processor draws. Which of it costs the most still shows.
+      - run: target/release/examples/speed.exe all gpu 200
       - uses: actions/upload-artifact@v4
         with:
           name: Lyra

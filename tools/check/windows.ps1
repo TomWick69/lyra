@@ -175,8 +175,12 @@ Check 'the stage takes the keyboard' ([W]::GetForegroundWindow() -eq (Overlay))
 Keys @(0x20); Start-Sleep 2                   # Space
 Check 'space on the stage reaches the player' ((Get-Content "$Out/player.txt" -Raw) -match 'button 1')
 Keys @(0x20); Start-Sleep 1
-Keys @(0x1B); Start-Sleep 2                   # Esc
-$i = Shot '6-after-stage'
+Keys @(0x1B); $timer.Restart()                # Esc
+while (-not (Passes) -and $timer.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 20 }
+$shut = $timer.ElapsedMilliseconds
+# Drawn without a graphics card, the next picture takes its time to get to the screen.
+do { $i = Shot '6-after-stage' } while ((Covered $i) -and $timer.ElapsedMilliseconds -lt 10000)
+"from Esc to the end of the stage: $shut ms, and off the screen after $($timer.ElapsedMilliseconds) ms"
 Check 'Esc closes the stage' (-not (Covered $i))
 Check 'and the light goes back behind the taskbar' (InFront $bar (Overlay))
 Keys @($ctrl, $alt, 0x4B); Start-Sleep 3
