@@ -436,7 +436,8 @@ fn sidebar(ui: &mut Eui, cx: &mut Cx) {
         let bar = Rect::from_min_size(pos2(r.left() + 26.0, y + dy - h / 2.0), vec2(w, h));
         p.rect_filled(bar, h / 2.0, cx.skin.accent.gamma_multiply(a));
     }
-    p.text(pos2(r.left() + 56.0, y), egui::Align2::LEFT_CENTER, "Lyra", bold(20.0), TEXT);
+    let name = p.text(pos2(r.left() + 56.0, y), egui::Align2::LEFT_CENTER, "Lyra", bold(20.0), TEXT);
+    p.text(pos2(name.right() + 7.0, y + 2.5), egui::Align2::LEFT_CENTER, system::VERSION, plain(12.0), DIM);
 
     let mut top = r.top() + 78.0;
     for (page, _, name, icon) in Page::ALL {

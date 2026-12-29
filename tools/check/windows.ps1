@@ -307,7 +307,41 @@ foreach ($k in @('wall', 14), @('wall', 38), @('codestyle', 24)) {
   Stop-Process -Id $a.Id -Force
 }
 
-Stop-Process -Id $music.Id, $under.Id -Force -ErrorAction SilentlyContinue
+# A newer Lyra takes the place of an older one: of this one with another version written on it,
+# which leaves when it is asked to, and of the first that anybody downloaded, which cannot be.
+Stop-Process -Id $music.Id -Force; Start-Sleep 1
+$bytes = [IO.File]::ReadAllBytes($lyra)
+$text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
+$mark = -join [char[]](0xBD, 0x04, 0xEF, 0xFE, 0, 0, 1, 0)
+$at = $text.IndexOf($mark, [StringComparison]::Ordinal)
+for ($k = 8; $k -lt 16; $k++) { $bytes[$at + $k] = 0 }
+$olds = @("$Out/Lyra v0.0.0.exe")
+[IO.File]::WriteAllBytes($olds[0], $bytes)
+try {
+  Invoke-WebRequest 'https://github.com/TomWick69/lyra/releases/download/v0.3.2/Lyra.exe' -OutFile "$Out/Lyra v0.3.2.exe" -UseBasicParsing
+  $olds += "$Out/Lyra v0.3.2.exe"
+} catch { "no older release to try: $_" }
+foreach ($old in $olds) {
+  $name = [IO.Path]::GetFileNameWithoutExtension($old)
+  $first = Start-Process $old -ArgumentList '--tray' -PassThru
+  $null = $first.Handle
+  Start-Sleep 4
+  $ran = -not $first.HasExited
+  $timer.Restart()
+  $a = Start-Process $lyra -ArgumentList '--tray' -PassThru
+  $went = $first.WaitForExit(9000)
+  "$name is gone after $($timer.ElapsedMilliseconds) ms, and says $($first.ExitCode)"
+  Start-Sleep 3
+  Check "$name makes way for this one" ($ran -and $went -and -not $a.HasExited -and [W]::FindWindowW('LyraWindow', [NullString]::Value) -ne [IntPtr]::Zero)
+  if ($old -eq $olds[0]) { Check 'and leaves by itself' ($first.ExitCode -eq 0 -and $timer.ElapsedMilliseconds -lt 7000) }
+  $back = Start-Process $old -ArgumentList '--tray' -PassThru
+  Start-Sleep 3
+  Check 'but does not come back instead of it' ($back.HasExited -and -not $a.HasExited)
+  Stop-Process -Id $a.Id -Force; Start-Sleep 1
+}
+Remove-Item $olds
+
+Stop-Process -Id $under.Id -Force -ErrorAction SilentlyContinue
 if ($Inline -or $failed) {
   foreach ($f in Get-ChildItem $Out/*.png) {
     $i = [System.Drawing.Image]::FromFile($f.FullName)

@@ -26,10 +26,15 @@ jobs:
       - run: cargo build --release --locked -p lyra-app -p lyra-engine --bin Lyra --example fake_player --example speed
       # There is no graphics card here, so the processor draws. Which of it costs the most still shows.
       - run: target/release/examples/speed.exe all gpu 200
+      # Its version is in the name of the zip, and of the program in it.
+      - shell: bash
+        run: |
+          name="Lyra v$(cargo pkgid -p lyra-app | sed 's/.*[#@]//')"
+          mkdir -p out && cp target/release/Lyra.exe "out/$name.exe" && echo "NAME=$name" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
-          name: Lyra
-          path: target/release/Lyra.exe
+          name: ${{ env.NAME }}
+          path: out
           if-no-files-found: error
       - name: Run it
         shell: powershell

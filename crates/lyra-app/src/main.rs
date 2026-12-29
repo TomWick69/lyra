@@ -22,7 +22,10 @@ fn logo(png: &[u8]) -> Option<(Vec<u8>, u32)> {
     lyra_engine::gpu::decode(png).map(|(px, w, _)| (px, w))
 }
 
-const HELP: &str = "Lyra shows animated lyrics for what is playing.
+const HELP: &str = concat!(
+    "Lyra ",
+    env!("CARGO_PKG_VERSION"),
+    " shows animated lyrics for what is playing.
 
   Lyra                      open the window
   Lyra --tray               start in the tray
@@ -31,7 +34,8 @@ const HELP: &str = "Lyra shows animated lyrics for what is playing.
   Lyra --page <name>        open on now, styles, look, light, stage or settings
   Lyra --probe <artist> <title> [seconds]
                             look lyrics up and print what was found
-  Lyra /s                   run as a screen saver";
+  Lyra /s                   run as a screen saver"
+);
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -67,8 +71,11 @@ fn main() {
     };
     let proxy = events.create_proxy();
     if !start.saver {
-        let show = proxy.clone();
-        if !system::first_instance(move || drop(show.send_event(Wake::Act(Act::Show)))) {
+        let [show, leave] = [Act::Show, Act::Quit].map(|act| {
+            let proxy = proxy.clone();
+            move || drop(proxy.send_event(Wake::Act(act)))
+        });
+        if !system::first_instance(show, leave) {
             return;
         }
     }

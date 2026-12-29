@@ -4,6 +4,8 @@ use lyra_engine::stage::Time;
 use std::path::PathBuf;
 use winit::window::Window;
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Settings and lyrics live here.
 pub fn data_dir() -> PathBuf {
     let base = if cfg!(windows) { std::env::var_os("APPDATA") } else { std::env::var_os("XDG_CONFIG_HOME") };
@@ -24,9 +26,10 @@ mod win {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::cell::Cell;
     use std::time::{Duration, Instant};
-    use windows::core::{w, BOOL, HSTRING, PCWSTR};
+    use windows::core::{w, BOOL, HSTRING, PCWSTR, PWSTR};
     use windows::Win32::Foundation::*;
     use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
     use windows::Win32::System::Com::*;
     use windows::Win32::System::Power::*;
     use windows::Win32::System::Registry::*;
@@ -34,7 +37,9 @@ mod win {
     use windows::Win32::System::SystemInformation::GetLocalTime;
     use windows::Win32::System::Threading::*;
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, ShellExecuteW, SIGDN_FILESYSPATH};
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, ShellExecuteW, Shell_NotifyIconW, NIM_DELETE, NOTIFYICONDATAW, SIGDN_FILESYSPATH,
+    };
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     fn hwnd(w: &Window) -> Option<HWND> {
@@ -377,23 +382,100 @@ mod win {
         read_value(DESKTOP, w!("SCRNSAVE.EXE")).is_some_and(|v| v.ends_with("Lyra.scr"))
     }
 
-    /// Ours if this is the first Lyra. A second one asks the first to show itself.
-    pub fn first_instance(show: impl Fn() + Send + 'static) -> bool {
+    /// Set off to make the Lyra that is running show itself, or leave.
+    const SHOW: PCWSTR = w!("Local\\LyraShow");
+    const LEAVE: PCWSTR = w!("Local\\LyraLeave");
+
+    /// Ours if this is the only Lyra. An older one makes way for it, and any other shows itself
+    /// instead.
+    pub fn first_instance(show: impl Fn() + Send + 'static, leave: impl Fn() + Send + 'static) -> bool {
         unsafe {
-            let Ok(event) = CreateEventW(None, false, false, w!("Local\\LyraShow")) else { return true };
-            if GetLastError() == ERROR_ALREADY_EXISTS {
+            let Ok(shown) = CreateEventW(None, false, false, SHOW) else { return true };
+            if GetLastError() == ERROR_ALREADY_EXISTS && !replace_older() {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
-                let _ = SetEvent(event);
+                let _ = SetEvent(shown);
                 return false;
             }
-            let event = event.0 as usize;
-            std::thread::spawn(move || {
-                while WaitForSingleObject(HANDLE(event as _), INFINITE) == WAIT_OBJECT_0 {
-                    show();
-                }
-            });
+            when(shown, show);
+            if let Ok(asked) = CreateEventW(None, false, false, LEAVE) {
+                when(asked, leave);
+            }
         }
         true
+    }
+
+    /// Calls `f`, on a thread of its own, whenever `event` is set off.
+    fn when(event: HANDLE, f: impl Fn() + Send + 'static) {
+        let event = event.0 as usize;
+        std::thread::spawn(move || {
+            while unsafe { WaitForSingleObject(HANDLE(event as _), INFINITE) } == WAIT_OBJECT_0 {
+                f();
+            }
+        });
+    }
+
+    /// Ends a Lyra that is older than this one. False if there is none.
+    fn replace_older() -> bool {
+        let ours: Vec<u16> = VERSION.split('.').map(|n| n.parse().unwrap_or(0)).collect();
+        let may = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+        windows_of(w!("LyraWindow")).into_iter().any(|(_, id)| unsafe {
+            let Ok(process) = OpenProcess(may, false, id) else { return false };
+            let mut name = [0u16; 1024];
+            let mut len = name.len() as u32;
+            let named = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut len).is_ok();
+            let path = String::from_utf16_lossy(&name[..len as usize]);
+            // The screen saver is in nobody's way.
+            let older = named && !path.to_lowercase().ends_with(".scr") && version_of(&path).is_some_and(|v| v[..] < ours[..]);
+            if older {
+                end(process, id);
+            }
+            let _ = CloseHandle(process);
+            older
+        })
+    }
+
+    /// Asks a Lyra to leave. One from before 0.4.1 does not know how to, and is ended.
+    unsafe fn end(process: HANDLE, id: u32) {
+        let asked = OpenEventW(EVENT_MODIFY_STATE, false, LEAVE).is_ok_and(|e| SetEvent(e).is_ok() & CloseHandle(e).is_ok());
+        if asked && WaitForSingleObject(process, 4000) == WAIT_OBJECT_0 {
+            return;
+        }
+        let icons: Vec<HWND> = windows_of(w!("tray_icon_app")).into_iter().filter(|w| w.1 == id).map(|w| w.0).collect();
+        let _ = TerminateProcess(process, 1);
+        WaitForSingleObject(process, 4000);
+        // Windows would leave its icon next to the clock until the pointer comes by.
+        for (window, icon) in icons.iter().flat_map(|w| (1..=4).map(move |i| (*w, i))) {
+            let gone = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: window, uID: icon, ..Default::default() };
+            let _ = Shell_NotifyIconW(NIM_DELETE, &gone);
+        }
+    }
+
+    /// Every window of a kind, and the process it belongs to.
+    fn windows_of(class: PCWSTR) -> Vec<(HWND, u32)> {
+        let mut list: Vec<(HWND, u32)> = Vec::new();
+        while let Ok(next) = unsafe { FindWindowExW(None, list.last().map(|l| l.0), class, None) } {
+            let mut id = 0;
+            unsafe { GetWindowThreadProcessId(next, Some(&mut id)) };
+            list.push((next, id));
+        }
+        list
+    }
+
+    /// The version that is written on a program.
+    fn version_of(path: &str) -> Option<[u16; 3]> {
+        let path = HSTRING::from(path);
+        unsafe {
+            let size = GetFileVersionInfoSizeW(&path, None);
+            // Eight bytes at a time, so that what is in it can be read where it is.
+            let mut all = vec![0u64; size.div_ceil(8) as usize];
+            GetFileVersionInfoW(&path, None, size, all.as_mut_ptr() as _).ok()?;
+            let (mut at, mut len) = (std::ptr::null_mut(), 0);
+            if !VerQueryValueW(all.as_ptr() as _, w!("\\"), &mut at, &mut len).as_bool() {
+                return None;
+            }
+            let v = (at as *const VS_FIXEDFILEINFO).as_ref()?;
+            Some([(v.dwFileVersionMS >> 16) as u16, v.dwFileVersionMS as u16, (v.dwFileVersionLS >> 16) as u16])
+        }
     }
 
     /// Keeps the title bar dark, whatever the system theme.
@@ -473,7 +555,7 @@ mod other {
     pub fn saver_running() -> bool {
         false
     }
-    pub fn first_instance(_: impl Fn() + Send + 'static) -> bool {
+    pub fn first_instance(_: impl Fn() + Send + 'static, _: impl Fn() + Send + 'static) -> bool {
         true
     }
     pub fn dark_title(_: &Window) {}

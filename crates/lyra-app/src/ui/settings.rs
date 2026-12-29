@@ -78,7 +78,7 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
             }
         });
         ui.add_space(10.0);
-        let about = format!("Lyra {}, drawing with {}.", env!("CARGO_PKG_VERSION"), cx.model.gpu_name);
+        let about = format!("Lyra {}, drawing with {}.", system::VERSION, cx.model.gpu_name);
         ui.label(egui::RichText::new(about).font(plain(12.0)).color(DIM));
         if s != cx.model.settings {
             // Offsets and the like may have changed meanwhile.
