@@ -55,6 +55,8 @@ fn changes(ui: &mut Eui, cx: &mut Cx) {
         let hint = "A chorus that comes back comes back in the same style.";
         switch_row(ui, cx, "With every verse and chorus", hint, &mut w.verses);
         switch_row(ui, cx, "When another singer takes over", "Wherever the lyrics say who sings.", &mut w.singers);
+        let hint = "A spider brings its web, the stars a sky, a call the phone. Only for a moment, and then back.";
+        switch_row(ui, cx, "When the words call for it", hint, &mut w.words);
         let known = cx.model.has_song() && !cx.model.song.words.is_empty();
         let hint = match w.pick {
             Pick::Fit if known => format!("What suits this song: {}.", cx.model.vibe.words()),
@@ -145,7 +147,8 @@ fn strip(ui: &mut Eui, cx: &mut Cx) {
         let cell = Rect::from_x_y_ranges(x(shot.from) + 1.5..=(x(end) - 1.5).max(x(shot.from) + 3.0), line.y_range());
         let resp = ui.interact(cell, ui.scope_id().with(("shot", i)), if can { Sense::click() } else { Sense::hover() });
         let s = &STYLES[shot.style];
-        let words = format!("{}: {}", part(shot.kind), s.name);
+        let said = shot.said.as_ref().map_or(String::new(), |said| format!(", for “{said}”"));
+        let words = format!("{}: {}{said}", part(shot.kind), s.name);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &words));
         let lit = ui.ctx().animate_bool(resp.id.with("lit"), i == now);
         let over = ui.ctx().animate_bool(resp.id.with("over"), resp.hovered() || resp.has_focus());
@@ -153,10 +156,14 @@ fn strip(ui: &mut Eui, cx: &mut Cx) {
         let fill = rest.lerp_to_gamma(cx.skin.accent, lit * 0.9).lerp_to_gamma(Color32::WHITE, over * 0.07);
         ui.painter().rect_filled(cell, 7.0, fill);
         let ink = TEXT.gamma_multiply(0.8).lerp_to_gamma(cx.skin.ink, lit);
-        let name = |size: f32| ui.painter().layout_no_wrap(s.name.into(), plain(size), ink);
-        let g = Some(name(12.0)).filter(|g| g.size().x < cell.width() - 14.0).unwrap_or_else(|| name(10.0));
-        // One that does not fit is said when the pointer is on it.
-        if g.size().x < cell.width() - 6.0 {
+        let name = |size: f32, room: f32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(s.name.into(), plain(size), ink);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+            ui.painter().layout_job(job)
+        };
+        // All of it is said when the pointer is on it.
+        if cell.width() > 30.0 {
+            let g = Some(name(12.0, cell.width() - 14.0)).filter(|g| !g.elided).unwrap_or_else(|| name(10.0, cell.width() - 6.0));
             let left = (cell.center().x - g.size().x / 2.0).min(cell.left() + 9.0);
             ui.painter().galley(pos2(left, cell.center().y - g.size().y / 2.0), g, ink);
         }

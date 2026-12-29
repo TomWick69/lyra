@@ -6,6 +6,7 @@ use crate::player::{Event, Kind, Playing};
 use lyra_core::chain::{Change, Turns};
 use lyra_core::settings::{Backdrop, Pick, Within};
 use lyra_core::{demo, Facts, PlaybackClock, Settings, Song, Theme, Track, Vibe};
+use lyra_engine::cast;
 use lyra_engine::edit::{self, Brief, Edit};
 use lyra_engine::gpu::{self, Picture};
 use lyra_engine::{styles, STYLES};
@@ -429,7 +430,7 @@ impl Model {
         } else if enough {
             self.fitting = None;
             let vibe = Vibe::of(&self.song, self.facts.as_ref());
-            let style = edit::fitting(&vibe, styles::index(&self.settings.style), self.round);
+            let style = cast::fitting(&vibe, styles::index(&self.settings.style), self.round);
             self.settings.style = STYLES[style].id.into();
             self.touch();
         }
@@ -892,7 +893,8 @@ mod tests {
         m.plan(from);
         let ids = |m: &Model| m.edit.styles().map(|s| STYLES[s].id).collect::<Vec<_>>();
         let first = ids(&m);
-        assert!(first.len() == 4 && first[0] == "butter", "{first:?}");
+        // There is a spider's web in its first verse.
+        assert!(first.len() == 5 && first[..2] == ["butter", "web"], "{first:?}");
         assert!(m.vibe.words().starts_with("Indie"));
         assert_ne!(m.style_now(at(5.0)), m.style_now(at(15.0)));
         // As long as nothing changes, it is the same one.
@@ -902,7 +904,7 @@ mod tests {
         // One picked by hand is there at once, and what has been played stays.
         m.settings.style = "neon".into();
         m.plan(at(15.0));
-        assert_eq!(ids(&m)[..2], ["butter", "neon"]);
+        assert_eq!(ids(&m)[..3], ["butter", "web", "neon"]);
         // One style for all of it.
         m.settings.within.on = false;
         m.plan(at(15.0));
@@ -912,7 +914,14 @@ mod tests {
         let round = m.round;
         m.follow_demo(at(demo::LENGTH + 1.0));
         m.plan(at(demo::LENGTH + 1.0));
-        assert!(m.round > round && ids(&m)[0] == "neon" && ids(&m).len() == 4);
+        assert!(m.round > round && ids(&m)[..2] == ["neon", "web"] && ids(&m).len() == 5);
+        // Whoever wants none of the web picks another while it is on.
+        m.settings.style = "wall".into();
+        m.plan(at(demo::LENGTH + 8.0));
+        assert_eq!(STYLES[m.style_now(at(demo::LENGTH + 8.0))].id, "wall");
+        m.settings.within.words = false;
+        m.plan(at(demo::LENGTH + 9.0));
+        assert!(!ids(&m)[1..].contains(&"web") && ids(&m).len() == 4, "{:?}", ids(&m));
     }
 
     #[test]
@@ -928,7 +937,7 @@ mod tests {
         m.on_replies();
         m.plan(now);
         assert_eq!(m.settings.style, "butter", "word of what kind of song it is may still come");
-        let facts = Facts { genres: vec!["Metal".into()], moods: vec![], bpm: Some(180.0) };
+        let facts = Facts { genres: vec!["Metal".into()], bpm: Some(180.0), ..Default::default() };
         m.reply_tx.send(Reply::About("another song".into(), Facts::default())).unwrap();
         m.on_replies();
         assert!(m.facts.is_none());

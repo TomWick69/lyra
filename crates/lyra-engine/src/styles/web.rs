@@ -60,6 +60,18 @@ struct Hung<'a> {
     strands: Vec<Strand>,
 }
 
+/// A thread and its shadow, which is all that is seen of one on a bright desktop. Two shapes.
+fn silk(c: &mut Canvas, em: f32, along: [Vec2; 3], width: f32, color: [[f32; 4]; 2]) {
+    let dark = (c.shadow * 1.2).min(0.7);
+    if dark > 0.0 {
+        let under = along.map(|p| p + vec2(0.008, 0.02) * em);
+        c.curve(under, [width * 1.8; 2], color.map(|k| [0.0, 0.0, 0.0, k[3] * dark]), em * 0.012);
+    } else {
+        c.skip(1);
+    }
+    c.curve(along, [width; 2], color, 0.0);
+}
+
 /// How long the spider takes over a word.
 fn pass(w: &lyra_core::prepare::SongWord) -> f32 {
     ((w.end - w.start) as f32 * 0.9).clamp(0.1, 0.5)
@@ -185,13 +197,13 @@ pub fn web(f: &Frame, c: &mut Canvas) {
     };
     // Something to stand out from on a bright desktop.
     c.scope(5_000_000);
-    let dusk = Rgb(0.0, 0.0, 0.0).a((c.shadow * 0.9).min(0.5));
+    let dusk = Rgb(0.0, 0.0, 0.0).a((c.shadow * 0.75).min(0.5));
     c.rect(f.center, reach * 0.5, RectLook::fill(dusk).radius(em * 6.0).feather(em * 1.9));
 
     // It is spun as the song begins: spokes first, then round and round.
     let age = f.since((first.start - 3.4).min(0.3));
     let laid = in_out_sine((age - 0.5) / 2.9) * (SPOKES * TURNS) as f32;
-    let silk = Rgb::WHITE.mix(f.theme.secondary, 0.3);
+    let white = Rgb::WHITE.mix(f.theme.secondary, 0.3);
     #[derive(Clone, Copy)]
     struct Knot {
         at: Vec2,
@@ -222,7 +234,7 @@ pub fn web(f: &Frame, c: &mut Canvas) {
             Knot { at, level, lit }
         })
         .collect();
-    let paint = |k: &Knot, a: f32| silk.mix(Rgb::WHITE, k.lit).a(k.level * (a + 0.5 * k.lit).min(1.0));
+    let paint = |k: &Knot, a: f32| white.mix(Rgb::WHITE, k.lit).a(k.level * (a + 0.5 * k.lit).min(1.0));
     let hub = see(Vec2::ZERO);
     for s in 0..knots.len() - SPOKES {
         let a = &knots[s];
@@ -232,9 +244,9 @@ pub fn web(f: &Frame, c: &mut Canvas) {
         if a.level.max(b.level) > 0.004 {
             let last = s >= SPOKES * TURNS;
             let end = if last { paint(b, 0.0) } else { paint(b, 0.52) };
-            c.curve([a.at, (a.at + b.at) * 0.5, b.at], [em * 0.015; 2], [paint(a, 0.52), end], 0.0);
+            silk(c, em, [a.at, (a.at + b.at) * 0.5, b.at], em * 0.015, [paint(a, 0.52), end]);
         } else {
-            c.skip(1);
+            c.skip(2);
         }
         // And round to the next, sagging towards the hub. A few have been torn.
         let b = &knots[s + 1];
@@ -242,8 +254,7 @@ pub fn web(f: &Frame, c: &mut Canvas) {
         if s < SPOKES * TURNS && a.level.max(b.level) > 0.004 && done > 0.0 && hash(s, 932) > 0.035 {
             let mid = (a.at + b.at) * 0.5;
             let pull = mid + (hub - mid).normalize_or_zero() * (b.at - a.at).length() * lerp(0.14, 0.24, hash(s, 933));
-            let [p, q, r] = part([a.at, pull, b.at], done);
-            c.curve([p, q, r], [em * 0.0115; 2], [paint(a, 0.4), paint(b, 0.4)], 0.0);
+            silk(c, em, part([a.at, pull, b.at], done), em * 0.0115, [paint(a, 0.4), paint(b, 0.4)]);
             // Dew.
             let size = hash(s, 934);
             if size > 0.8 {
@@ -268,7 +279,7 @@ fn phrase(f: &Frame, c: &mut Canvas, h: &Hung, mid: Vec2, see: &dyn Fn(Vec2) -> 
     }
     let em = h.em;
     let mood = Mood::of(h.id);
-    let silk = Rgb::WHITE.mix(f.theme.secondary, 0.2);
+    let white = Rgb::WHITE.mix(f.theme.secondary, 0.2);
     for (n, s) in h.strands.iter().enumerate() {
         let begin = f.song.words[s.words[0].word].start;
         let slack = going.max(0.0);
@@ -302,10 +313,10 @@ fn phrase(f: &Frame, c: &mut Canvas, h: &Hung, mid: Vec2, see: &dyn Fn(Vec2) -> 
                 let by = point(k);
                 let to = if k == PIECES - 1 { point(PIECES) } else { by.lerp(point(k + 1), 0.5) };
                 if shown > 0.0 {
-                    let color = [from, to].map(|p| silk.a(0.85 * there * edge(p)));
-                    c.curve(part([from, by, to], shown), [em * 0.022; 2], color, 0.0);
+                    let color = [from, to].map(|p| white.a(0.85 * there * edge(p)));
+                    silk(c, em, part([from, by, to], shown), em * 0.022, color);
                 } else {
-                    c.skip(1);
+                    c.skip(2);
                 }
                 from = to;
             }
@@ -339,7 +350,7 @@ fn phrase(f: &Frame, c: &mut Canvas, h: &Hung, mid: Vec2, see: &dyn Fn(Vec2) -> 
                     let a = top + vec2(d * grip, 0.0);
                     let seen = smooth((x - pass(sw) * w.along(k as f32)) / 0.08);
                     let b = a + vec2(0.0, em * 0.3 * seen);
-                    c.line(a, b, em * 0.016, silk.a(0.7 * alpha * held * seen));
+                    silk(c, em, [a, (a + b) * 0.5, b], em * 0.016, [white.a(0.7 * alpha * held * seen); 2]);
                 }
                 let glint = (-x * 2.4).exp();
                 let place = |k: usize, along: f32| {

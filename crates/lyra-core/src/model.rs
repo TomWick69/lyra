@@ -78,10 +78,18 @@ pub struct Line {
     /// The part of the song that begins here, where the source says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opens: Option<Section>,
+    /// How many of those who wrote the song down have a part begin here, from 0 to 1. Nothing
+    /// if they were not asked.
+    #[serde(default, skip_serializing_if = "is_nobody")]
+    pub agreed: f32,
 }
 
 fn is_first(singer: &u8) -> bool {
     *singer == 0
+}
+
+fn is_nobody(share: &f32) -> bool {
+    *share == 0.0
 }
 
 impl Line {

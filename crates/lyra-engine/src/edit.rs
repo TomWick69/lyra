@@ -1,13 +1,13 @@
 //! The edit of a song: which style plays which part of it, and the cuts from one to the next.
 //! Planned once, before it is needed, and the same however often a part is played.
 
+use crate::cast::{pieces, Piece};
 use crate::cut::{Cut, Move};
 use crate::ease::hash;
 use crate::styles::{index, Quiet, STYLES};
 use glam::Vec2;
 use lyra_core::parts::{By, Part};
-use lyra_core::settings::{Pick, Within};
-use lyra_core::vibe::pace;
+use lyra_core::settings::Within;
 use lyra_core::{Section, Song, Vibe};
 
 /// One part of a song in one style.
@@ -22,6 +22,8 @@ pub struct Shot {
     pub cut: Cut,
     /// How much is going on, from 0 to 1.
     pub level: f32,
+    /// The words that called for its style, if any did.
+    pub said: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -53,6 +55,8 @@ pub struct Leg<'a> {
 
 /// A cut comes this long before the first word of the new part.
 const LEAD: f64 = 0.12;
+/// Nothing that is further ahead than this is on the screen yet, or hardly.
+const SOON: f64 = 4.0;
 /// Dust settles for so long after a part's last word, before something else is shown.
 const REST: f64 = 1.9;
 
@@ -63,43 +67,49 @@ impl Edit {
             return Edit::default();
         }
         let cut = Cut::new(Move::Focus);
-        Edit { shots: vec![Shot { style, song: song.clone(), kind: Section::Any, from: f64::MIN, cut, level }] }
+        Edit { shots: vec![Shot { style, song: song.clone(), kind: Section::Any, from: f64::MIN, cut, level, said: None }] }
     }
 
     /// `old` is the edit until now, and how far into the song it was played: what has begun
     /// stays as it is, except that `picked` puts the style that is set in the part being played.
     pub fn plan(b: &Brief, old: Option<(&Edit, f64)>, picked: bool) -> Edit {
         // Whoever wants one small line has work to do.
-        if !b.within.on || !(b.within.verses || b.within.singers) || STYLES[b.home].id == "caption" {
+        let w = b.within;
+        if !w.on || !(w.verses || w.singers || w.words) || STYLES[b.home].id == "caption" {
             return Edit::plain(b.song, b.home, b.vibe.energy);
         }
-        let parts = b.song.parts(By { verses: b.within.verses, singers: b.within.singers });
+        let parts = b.song.parts(By { verses: w.verses, singers: w.singers }, &b.vibe.hints);
         if parts.is_empty() {
             return Edit::default();
         }
-        let starts: Vec<f64> = parts.iter().map(|p| b.song.words[b.song.lines[p.lines.start].words.start].start).collect();
-        let fixed: Vec<Option<usize>> = match old.filter(|o| !o.0.shots.is_empty()) {
-            None => vec![None; parts.len()],
-            Some((old, t)) => {
-                let now = starts.partition_point(|s| s - 0.5 <= t).max(1) - 1;
-                let was = |i: usize| (i <= now).then(|| old.shots[old.at(starts[i] + 0.01)].style);
-                (0..parts.len()).map(|i| if picked && i == now { Some(b.home) } else { was(i) }).collect()
-            }
-        };
-        let levels: Vec<f32> = parts.iter().map(|p| level(b, p)).collect();
-        let styles = cast(b, &parts, &levels, &fixed);
+        // When a line is first heard of, and what was on then if it has been.
+        let start = |line: usize| b.song.words[b.song.lines[line].words.start].start;
+        let old = old.filter(|o| !o.0.shots.is_empty());
+        let played = |line: usize| old.filter(|(_, t)| line == 0 || start(line) - 0.5 <= *t).map(|(old, _)| old.shots[old.at(start(line) + 0.01)].style);
+        let mut fixed: Vec<Option<usize>> = parts.iter().map(|p| played(p.lines.start)).collect();
+        if let Some(now) = fixed.iter().rposition(|f| f.is_some()).filter(|_| picked) {
+            fixed[now] = Some(b.home);
+        }
+        let mut pieces = pieces(b, &parts, &fixed);
+        let now = pieces.iter().rposition(|p| played(p.lines.start).is_some());
+        for (i, p) in pieces.iter_mut().enumerate().filter(|(i, _)| now.is_some_and(|n| *i <= n)) {
+            let was = if picked && Some(i) == now { Some(b.home) } else { played(p.lines.start) };
+            p.style = was.unwrap_or(p.style);
+        }
         let mut shots: Vec<Shot> = Vec::new();
         let mut i = 0;
-        while i < parts.len() {
-            // Two parts in one style are one shot.
-            let end = (i + 1..parts.len()).find(|&k| styles[k] != styles[i]).unwrap_or(parts.len());
-            let lines = parts[i].lines.start..parts[end - 1].lines.end;
-            let mut song = b.song.slice(lines);
+        while i < pieces.len() {
+            // Two pieces in one style are one shot.
+            let end = (i + 1..pieces.len()).find(|&k| pieces[k].style != pieces[i].style).unwrap_or(pieces.len());
+            let piece = &pieces[i];
+            let part = &parts[piece.part];
+            let mut song = b.song.slice(piece.lines.start..pieces[end - 1].lines.end);
             song.luck += b.seed.wrapping_mul(7919);
-            let mut shot = Shot { style: styles[i], song, kind: parts[i].kind, from: f64::MIN, cut: Cut::new(Move::Focus), level: levels[i] };
+            let said = pieces[i..end].iter().find_map(|p| p.said.clone());
+            let mut shot = Shot { style: piece.style, song, kind: part.kind, from: f64::MIN, cut: Cut::new(Move::Focus), level: piece.level, said };
             if let Some(before) = shots.last() {
-                shot.from = middle(b.song, &shot, before.style, starts[i]);
-                shot.cut = cut(b, &parts, i, before, &shot, &shots);
+                shot.from = middle(b.song, &shot, before.style, start(piece.lines.start));
+                shot.cut = cut(b, part, piece, before, &shot, &shots);
             }
             shots.push(shot);
             i = end;
@@ -152,10 +162,10 @@ impl Edit {
         if into.cut.leaves_in_front() { [leg(into, false), leg(out, true)] } else { [leg(out, true), leg(into, false)] }
     }
 
-    /// Whether both show the same at a time.
+    /// Whether both show the same at a time, and for a while after it.
     pub fn agrees(&self, other: &Edit, t: f64) -> bool {
         match (self.shots.get(self.at(t)), other.shots.get(other.at(t))) {
-            (Some(a), Some(b)) => a.style == b.style && a.song == b.song,
+            (Some(a), Some(b)) => a.style == b.style && a.song.same_until(&b.song, t + SOON),
             (None, None) => true,
             _ => false,
         }
@@ -164,69 +174,6 @@ impl Edit {
     pub fn styles(&self) -> impl Iterator<Item = usize> + '_ {
         self.shots.iter().map(|s| s.style)
     }
-}
-
-/// How much is going on in a part.
-fn level(b: &Brief, p: &Part) -> f32 {
-    let kind = match p.kind {
-        Section::Chorus => 0.17,
-        Section::Lead => 0.04,
-        Section::Bridge => -0.12,
-        Section::Intro | Section::Outro => -0.14,
-        _ => -0.06,
-    };
-    let quick = pace(b.song, p.lines.clone()) / pace(b.song, 0..b.song.lines.len()).max(0.1);
-    (b.vibe.energy + kind + (quick - 1.0).clamp(-0.6, 0.8) * 0.12).clamp(0.05, 1.0)
-}
-
-/// Which style plays which part.
-fn cast(b: &Brief, parts: &[Part], levels: &[f32], fixed: &[Option<usize>]) -> Vec<usize> {
-    let all: Vec<usize> = (0..STYLES.len()).filter(|&i| STYLES[i].id != "caption").collect();
-    let listed: Vec<usize> = b.list.iter().copied().filter(|i| *i < STYLES.len()).collect();
-    let from = if b.within.pick == Pick::Listed && !listed.is_empty() { &listed } else { &all };
-    let mut out: Vec<usize> = Vec::new();
-    // What a tune was played in, and in the second of two that follow each other.
-    let mut known: Vec<((usize, bool), usize)> = Vec::new();
-    let mut second = false;
-    for (i, p) in parts.iter().enumerate() {
-        second = i > 0 && parts[i - 1].tune == p.tune && !second;
-        let key = (p.tune, second);
-        let before = out.last().copied();
-        let again = known.iter().find(|k| k.0 == key).map(|k| k.1).filter(|s| Some(*s) != before);
-        let fit = |s: usize| {
-            let used = out.iter().filter(|o| **o == s).count() as f32;
-            // Whatever comes back in the same style should not be used up by others.
-            let kept = known.iter().any(|k| k.1 == s && parts[i + 1..].iter().any(|p| p.tune == k.0 .0));
-            let much = match b.within.pick {
-                Pick::Fit => 1.0,
-                Pick::Listed => 0.35,
-                Pick::Any => 0.0,
-            };
-            let near = before.is_some_and(|o| STYLES[o].group == STYLES[s].group);
-            much * suits(b.vibe, s, levels[i]) + 0.42 * hash(b.seed * 131 + i * 7 + b.song.words.len(), 860 + s)
-                - 0.6 * used - 0.5 * kept as u8 as f32 - 0.2 * near as u8 as f32
-        };
-        let new = || from.iter().copied().filter(|s| Some(*s) != before).max_by(|x, y| fit(*x).total_cmp(&fit(*y)));
-        let style = fixed[i].or((i == 0).then_some(b.home)).or(again).or_else(new).unwrap_or(b.home);
-        if !known.iter().any(|k| k.0 == key) {
-            known.push((key, style));
-        }
-        out.push(style);
-    }
-    out
-}
-
-/// How well a style goes with a song, at so much going on in it.
-fn suits(v: &Vibe, style: usize, level: f32) -> f32 {
-    let s = &STYLES[style];
-    let genre = v.genres.iter().take(3).position(|g| s.suits.contains(g)).map_or(0.0, |k| 0.34 - 0.09 * k as f32);
-    genre - 1.5 * (s.feel.0 - level).abs() - 0.6 * (s.feel.1 - v.joy).abs()
-}
-
-/// The style for a song as a whole, other than the one that is on.
-pub fn fitting(v: &Vibe, now: usize, seed: usize) -> usize {
-    let worth = |s: &usize| suits(v, *s, v.energy) + 0.3 * hash(seed, 890 + s);
-    (0..STYLES.len()).filter(|&s| s != now && STYLES[s].id != "caption").max_by(|a, b| worth(a).total_cmp(&worth(b))).unwrap_or(now)
 }
 
 /// When the cut to a shot should be.
@@ -240,21 +187,24 @@ fn middle(song: &Song, shot: &Shot, before: usize, start: f64) -> f64 {
     if start - over > 5.5 && shows(shot.style) && !shows(before) { over + REST } else { soon }
 }
 
-/// How to get from one shot to the next.
-fn cut(b: &Brief, parts: &[Part], i: usize, before: &Shot, shot: &Shot, done: &[Shot]) -> Cut {
+/// How to get from one shot to the next, which begins with a piece of a part.
+fn cut(b: &Brief, part: &Part, piece: &Piece, before: &Shot, shot: &Shot, done: &[Shot]) -> Cut {
+    let i = piece.lines.start;
     let luck = |k: usize| hash(b.seed * 57 + i * 13 + b.song.lines.len(), 830 + k);
-    let part = &parts[i];
     let (was, energy) = (before.kind, shot.level);
+    let handed = part.handed && i == part.lines.start;
+    // Closer for a word, and back again.
+    let back = i > part.lines.start && !piece.cue;
     let rises = part.kind == Section::Chorus && was != Section::Chorus;
     let falls = part.kind != Section::Chorus && was == Section::Chorus;
     let calm = 1.0 - ((energy - 0.3) / 0.25).clamp(0.0, 1.0);
     let wild = ((energy - 0.55) / 0.25).clamp(0.0, 1.0);
     let weight = |m: Move| {
         let base = match m {
-            Move::Into => if rises { 5.0 } else if falls { 0.4 } else { 1.4 },
-            Move::OutOf => if falls { 4.0 } else if rises { 0.5 } else { 1.4 },
-            Move::Pan => if part.handed { 5.0 } else if rises { 0.8 } else { 2.4 },
-            Move::Turn => if part.handed { 4.0 } else { 1.5 },
+            Move::Into => if rises || piece.cue { 5.0 } else if falls || back { 0.4 } else { 1.4 },
+            Move::OutOf => if falls || back { 4.0 } else if rises || piece.cue { 0.5 } else { 1.4 },
+            Move::Pan => if handed { 5.0 } else if rises { 0.8 } else { 2.4 },
+            Move::Turn => if handed { 4.0 } else { 1.5 },
             Move::Roll => 0.4 + 1.3 * wild,
             Move::Burst => if rises { 2.6 * wild } else { 0.7 * wild },
             Move::Slice => 0.3 + 1.6 * wild,
@@ -271,7 +221,7 @@ fn cut(b: &Brief, parts: &[Part], i: usize, before: &Shot, shot: &Shot, done: &[
     let mut left = luck(0) * all;
     let how = crate::cut::MOVES.into_iter().find(|m| { left -= weight(*m); left < 0.0 }).unwrap_or(Move::Into);
     // Every singer has a side of the stage.
-    let way = if part.handed {
+    let way = if handed {
         if part.singer % 2 == 1 { Vec2::X } else { -Vec2::X }
     } else {
         [Vec2::X, -Vec2::X, Vec2::X, Vec2::Y, -Vec2::Y][(luck(1) * 5.0) as usize % 5]
@@ -293,9 +243,11 @@ pub fn numbers(ids: &[String]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cast::fitting;
     use crate::frame::{Moment, Reel};
     use crate::soul::Lean;
     use crate::{Director, Look};
+    use lyra_core::settings::Pick;
     use lyra_core::{demo, parse, Settings, Theme, Track};
 
     /// Verses and choruses of four lines, three seconds each, and somebody else in the third verse.
@@ -463,8 +415,8 @@ mod tests {
             assert!(picks.iter().all(|p| *p != 0 && STYLES[*p].id != "caption"));
             picks.iter().map(|p| STYLES[*p].feel.0).sum::<f32>() / 200.0
         };
-        let ballad = Vibe { energy: 0.2, joy: 0.5, genres: vec![Soul], bpm: None };
-        let metal = Vibe { energy: 0.95, joy: 0.3, genres: vec![Metal], bpm: None };
+        let ballad = Vibe { energy: 0.2, joy: 0.5, genres: vec![Soul], ..Default::default() };
+        let metal = Vibe { energy: 0.95, joy: 0.3, genres: vec![Metal], ..Default::default() };
         assert!(mean(&ballad) < 0.42 && mean(&metal) > 0.68, "{} {}", mean(&ballad), mean(&metal));
         let s = Song::new(&demo::track(), &demo::lyrics());
         let of = |vibe: &Vibe| Edit::plan(&Brief { song: &s, vibe, within: &Within::default(), home: 0, list: &[], seed: 2 }, None, false);

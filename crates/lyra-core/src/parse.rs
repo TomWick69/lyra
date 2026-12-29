@@ -105,7 +105,7 @@ pub fn parse_lrc(text: &str, source: &str) -> Option<Lyrics> {
     for i in 0..raw.len() {
         let (t, body) = &raw[i];
         let start = (t - offset).max(0.0);
-        if body.trim().is_empty() {
+        if body.chars().all(|c| c.is_whitespace() || is_note(c)) {
             blank = true;
             continue;
         }
@@ -483,8 +483,47 @@ fn join_syllables(tokens: Vec<(f64, f64, String)>) -> Vec<Word> {
     words
 }
 
+/// A sign that music plays, which nobody sings.
+fn is_note(c: char) -> bool {
+    matches!(c, '\u{2669}'..='\u{266c}' | '\u{1f3b5}' | '\u{1f3b6}')
+}
+
+/// Takes out what is not sung: who plays the drums, notes, and dots by the dozen.
+pub fn tidy(lines: &mut Vec<Line>) {
+    let mut opens = None;
+    lines.retain_mut(|line| {
+        opens = line.opens.or(opens);
+        if is_credit(&line.text(), line.start) {
+            return false;
+        }
+        for w in line.words.iter_mut().filter(|w| w.text.contains(is_note) || w.text.contains("....")) {
+            let mut text = String::new();
+            let mut dots = 0;
+            for c in w.text.chars().filter(|c| !is_note(*c)) {
+                dots = if c == '.' { dots + 1 } else { 0 };
+                match dots {
+                    0..=3 => text.push(c),
+                    // Three were there already.
+                    4 => {
+                        text.truncate(text.len() - 3);
+                        text.push('\u{2026}');
+                    }
+                    _ => {}
+                }
+            }
+            w.text = text;
+        }
+        line.words.retain(|w| !w.text.is_empty());
+        if !line.words.is_empty() {
+            line.opens = opens.take();
+        }
+        !line.words.is_empty()
+    });
+}
+
 fn finish(mut lines: Vec<Line>, sync: Sync, source: &str) -> Option<Lyrics> {
     lines.sort_by(|a, b| a.start.total_cmp(&b.start));
+    tidy(&mut lines);
     parts::mark(&mut lines);
     for line in &mut lines {
         // Chinese files put wide brackets and commas around English words too.
@@ -523,20 +562,40 @@ fn timestamp(s: &str) -> Option<f64> {
     Some(total + extra)
 }
 
-/// "Written by: ..." and its Chinese forms, which open many files.
+/// "Written by: ..." and its Chinese forms, which open many files, and who plays the drums,
+/// with which some end.
 fn is_credit(text: &str, start: f64) -> bool {
     let t = text.trim().to_lowercase();
-    const CJK: [&str; 16] = [
-        "作词", "作曲", "编曲", "制作", "混音", "母带", "录音", "监制", "出品", "吉他", "贝斯", "鼓",
-        "和声", "作詞", "編曲", "发行",
+    const CJK: [&str; 28] = [
+        "作词", "作曲", "编曲", "制作", "混音", "母带", "录音", "监制", "出品", "吉他", "贝斯", "鼓", "和声", "作詞", "編曲", "发行",
+        "编辑", "歌词", "歌手", "演唱", "原唱", "翻唱", "策划", "统筹", "后期", "弦乐", "键盘", "钢琴",
     ];
     const LATIN: [&str; 12] = [
         "written by", "produced by", "composed by", "lyrics by", "music by", "lyricist", "composer",
         "producer", "arranged by", "mixed by", "mastered by", "mixing engineer",
     ];
-    let colon = t.contains(':') || t.contains('：');
-    (colon && CJK.iter().any(|k| t.starts_with(k)))
-        || (colon || start < 1.0) && LATIN.iter().any(|k| t.starts_with(k))
+    // What people do on a record, and what else is written on its sleeve.
+    const ROLES: &str = " writer writers songwriter songwriters lyricist lyricists lyrics composer composers composition author authors \
+        producer producers coproducer coproducers production produced arranger arrangers arrangement arranged programmer programming programmed \
+        engineer engineers engineering engineered mixer mixers mixing mixed mix master mastering mastered recording recorded recordist audio sound \
+        studio studios personnel vocal vocals vocalist vocalists singer singers voice voices choir choirs lead backing background operatic \
+        additional assistant associated executive co guest featured featuring performer performers performed musician musicians \
+        guitar guitars guitarist bass bassist drum drums drummer percussion percussionist piano pianist keyboard keyboards synth synths \
+        synthesizer synthesizers organ strings string violin violins viola cello saxophone sax trumpet trombone horn horns brass flute clarinet \
+        harmonica harp banjo mandolin ukulele accordion timpani gong handclaps clapping stamping loop loops sampler sample samples conducting \
+        conductor conducted orchestra orchestration acoustic electric electronic rhythm slide steel pedal string 12string 6string double lyricon emulator rhodes \
+        album title artist artists label publisher published copyright and by the of on ";
+    const PLACES: [&str; 8] = ["recorded at ", "recorded by ", "mixed at ", "mixed by ", "mastered at ", "mastered by ", "engineered by ", "published by "];
+    let Some((head, rest)) = t.split_once([':', '：']) else {
+        return start < 1.0 && LATIN.iter().any(|k| t.starts_with(k)) || PLACES.iter().any(|k| t.starts_with(k));
+    };
+    let bare: String = head.chars().filter(|c| !c.is_whitespace()).collect();
+    let roles: Vec<String> = head.split(|c: char| c.is_whitespace() || "&/,+".contains(c)).map(|w| w.replace(['-', '.'], "")).filter(|w| !w.is_empty()).collect();
+    let is_role = |w: &String| ROLES.contains(&format!(" {w} "));
+    // "Yamaha CS-80 Synthesizer : Somebody", with a space that nobody writes in a sentence.
+    let who = text.split_once([':', '：']).map_or("", |t| t.1.trim_start());
+    let named = || head.ends_with(' ') && roles.len() < 8 && roles.last().is_some_and(is_role) && who.starts_with(char::is_uppercase);
+    CJK.iter().any(|k| bare.starts_with(k)) || LATIN.iter().any(|k| t.starts_with(k)) || !rest.trim().is_empty() && !roles.is_empty() && (roles.iter().all(is_role) || named())
 }
 
 #[cfg(test)]
@@ -574,6 +633,26 @@ mod tests {
         assert_eq!(l.sync, Sync::Line);
         // The empty stamp ends the last line.
         assert!(l.lines[2].end <= 23.5 + 1e-6);
+    }
+
+    #[test]
+    fn only_what_is_sung_is_left() {
+        for text in [
+            "Bass Guitar : John Deacon", "Drums, Timpani & Gong : Roger Taylor", "Writers:Jeff Bhasker/Pusha T", "12-String Acoustic Guitar : Glenn Frey",
+            "Co-producers: Emile", "编 辑 ：Moonspell", "作词 : 方文山", "Backing Vocals & Choirs : Axl Rose / Slash", "Album:A Fever", "Lyrics by: Somebody",
+            "Yamaha CS-80 Synthesizer : Michael Jackson", "12- & 6-String Electric Guitars : Don Felder", "Recorded at Westlake Recording Studios",
+        ] {
+            assert!(is_credit(text, 90.0), "{text}");
+        }
+        for text in ["I'm a woman's man: no time to talk", "She's coming in 12:30 flight", "Lead me on", "Drums", "Singin: don't worry", "女：你好", "Both: sing", ": on", "Voices:", "I hear the drums : boom", "\u{130}\u{130}: \u{130}"] {
+            assert!(!is_credit(text, 90.0), "{text}");
+        }
+        let text = "[00:00.50]Writers: Mo\n[00:10.00]paper boats ♪\n[00:13.00]♪\n[00:20.00]float.......on......\n[00:24.00]Piano : Bo\n[00:26.00]wait... for me\n[00:30.00]Mixer : Bo";
+        let l = parse_lrc(text, "t").unwrap();
+        assert_eq!(l.lines.iter().map(Line::text).collect::<Vec<_>>(), ["paper boats", "float\u{2026}on\u{2026}", "wait... for me"]);
+        // Where only music plays, a part is over.
+        assert_eq!(l.lines.iter().map(|l| l.opens.is_some()).collect::<Vec<_>>(), [false, true, false]);
+        assert!(l.lines[0].end <= 13.0);
     }
 
     #[test]

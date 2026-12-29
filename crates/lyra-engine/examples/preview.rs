@@ -2,7 +2,7 @@
 //!   preview <style|all|edit> <out dir> <from> <to> <fps> [WxH] [lyrics file] [flags]
 //! edit changes the style within the song, with home=style, seed=N, moves=0..1, energy=0..1, joy=0..1,
 //! cut=Into|OutOf|Pan|Roll|Turn|Fall|Burst|Slice|Flip|Focus
-//! flags: light, shutter (average 5 frames, as a phone camera would), bg=RRGGBB, title=..., font=...,
+//! flags: light, shutter (average 5 frames, as a phone camera would), bg=RRGGBB, title=..., album=..., font=...,
 //! camera=0..1, cover=FILE, picture=FILE, dim=0..1 (the cover's colours behind), beat=0..1,
 //! pointer=X:Y (shares of the screen),
 //! stage=classic|stacked|flip|dial|words|small|none, with backdrop=black|art|cover|picture, blur=0..1,
@@ -33,7 +33,7 @@ fn main() {
     let mut theme = Theme::from_cover(&demo::cover(64));
     if let Some(text) = args.get(6).and_then(|p| std::fs::read_to_string(p).ok()) {
         lyrics = parse::parse_any(&text, "file").unwrap();
-        track = Track { title: opt("title").unwrap_or("").into(), ..Default::default() };
+        track = Track { title: opt("title").unwrap_or("").into(), album: opt("album").unwrap_or("").into(), ..Default::default() };
         theme = Theme::default();
     }
     let song = Song::new(&track, &lyrics);
@@ -125,7 +125,7 @@ fn main() {
         look.style = s;
         settings.within.on = style == "edit";
         settings.within.moves = share("moves", settings.within.moves);
-        let vibe = Vibe { energy: share("energy", 0.6), joy: share("joy", 0.6), ..Default::default() };
+        let vibe = Vibe { energy: share("energy", 0.6), joy: share("joy", 0.6), ..Vibe::of(&song, None) };
         let brief = Brief { song: &song, vibe: &vibe, within: &settings.within, home: s, list: &[], seed: share("seed", 1.0) as usize };
         let mut edit = Edit::plan(&brief, None, false);
         for shot in &mut edit.shots {
@@ -135,7 +135,8 @@ fn main() {
         }
         for shot in edit.shots.iter().filter(|_| style == "edit") {
             let c = &shot.cut;
-            println!("{:7.2}  {:<16} {:?}, {:.2}, by {:?} {:?} {:.2}: {}", shot.from.max(0.0), STYLES[shot.style].id, shot.kind, shot.level, c.how, c.way.to_array(), c.strength, shot.song.line_text(0));
+            let said = shot.said.as_ref().map_or(String::new(), |said| format!(", for “{said}”"));
+            println!("{:7.2}  {:<16} {:?}, {:.2}, by {:?} {:?} {:.2}: {}{said}", shot.from.max(0.0), STYLES[shot.style].id, shot.kind, shot.level, c.how, c.way.to_array(), c.strength, shot.song.line_text(0));
         }
         look.shadow = if opt("bg").is_some() { 0.35 } else { 0.0 };
         let (sub, open) = if flag("shutter") { (5, 5.0) } else { (1, 1.0) };

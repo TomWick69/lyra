@@ -1,8 +1,9 @@
 //! The parts of a song: where a verse or a chorus begins, and where somebody else takes over.
 //!
 //! Many sources mark them, by blank lines, headings or names. Where none does, they show in
-//! the lines that come back and in the silences between them.
+//! the lines that come back and in the silences between them (see `breaks`).
 
+use crate::breaks::{alike, words};
 use crate::matcher::normalize;
 use crate::model::{Line, Section};
 use crate::prepare::{Song, SongLine};
@@ -79,8 +80,16 @@ pub fn mark(lines: &mut Vec<Line>) {
             }
             return false;
         }
-        if let Some((who, rest)) = voice(&text) {
-            from(who);
+        // "[Hook] It goes" says what it is and goes right on.
+        let glued = text.find(']').filter(|_| text.starts_with('[')).and_then(|i| Some((heading(&text[..=i])?, text[i + 1..].trim_start())));
+        let spoken = voice(&text).map(|(who, rest)| (who.to_string(), rest));
+        if let Some((who, rest)) = glued.map(|((section, who), rest)| {
+            opens = Some(section);
+            (who, rest)
+        }).or(spoken) {
+            if !who.is_empty() {
+                from(&who);
+            }
             let mut drop = text.chars().count() - rest.chars().count();
             while let Some(w) = line.words.first_mut().filter(|_| drop > 0) {
                 let n = w.text.chars().count();
@@ -105,6 +114,29 @@ pub fn mark(lines: &mut Vec<Line>) {
     });
 }
 
+/// What is known of a song that helps to find its parts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hints {
+    pub bpm: Option<f32>,
+    /// When a chorus begins and ends, in seconds.
+    pub chorus: Option<(f64, f64)>,
+}
+
+impl Hints {
+    /// How long a bar is. A tempo may be counted at half or twice of what it is, but then so
+    /// are the bars.
+    pub fn bar(&self) -> Option<f32> {
+        let mut bpm = self.bpm.filter(|b| (30.0..=300.0).contains(b))?;
+        while bpm < 75.0 {
+            bpm *= 2.0;
+        }
+        while bpm >= 150.0 {
+            bpm /= 2.0;
+        }
+        Some(240.0 / bpm)
+    }
+}
+
 /// What another part of a song begins with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct By {
@@ -124,42 +156,41 @@ pub struct Part {
     pub handed: bool,
 }
 
-/// Shorter than this and one would hardly have seen it.
-const SHORT: f64 = 7.0;
-/// Longer than this and it gets tedious.
-const LONG: f64 = 30.0;
+/// How sure one has to be that a stanza begins with a line.
+const SURE: f32 = 0.45;
+/// After this long a stretch in which nobody has marked anything, one looks more closely.
+const LONG: f64 = 48.0;
 
 impl Song {
     /// The parts of the song, one after another: at least one if it has any lines.
-    pub fn parts(&self, by: By) -> Vec<Part> {
+    ///
+    /// They begin where a stanza does, never in the middle of one. Stanzas that go on with the
+    /// same thing stay together, unless that gets too long.
+    pub fn parts(&self, by: By, hints: &Hints) -> Vec<Part> {
         let n = self.lines.len();
         if n == 0 {
             return Vec::new();
         }
-        let texts: Vec<Vec<String>> = (0..n).map(|l| normalize(&self.line_text(l)).split(' ').map(String::from).collect()).collect();
-        // How much speaks for a new part before each line.
-        let mut cuts = vec![0.0f32; n];
+        let texts: Vec<Vec<String>> = (0..n).map(|l| words(&self.line_text(l))).collect();
+        let sure = if by.verses { sure(self, hints) } else { vec![0.0; n] };
+        let hands = |i: usize| by.singers && hands_over(&self.lines, i);
+        // Whoever comes in a line or two before a verse begins, or after, does so with the verse.
+        let around = |i: usize| i.saturating_sub(2)..(i + 3).min(n);
+        let alone = |i: usize| hands(i) && !around(i).any(|k| sure[k] >= SURE);
+        let mut starts: Vec<usize> = std::iter::once(0).chain((1..n).filter(|i| sure[*i] >= SURE || alone(*i))).collect();
         if by.verses {
-            verses(&self.lines, &texts, &mut cuts);
-        }
-        let hands = |i: usize| i > 0 && self.lines[i].singer != self.lines[i - 1].singer;
-        for i in (1..n).filter(|i| by.singers && hands(*i)) {
-            cuts[i] += 2.5;
-        }
-        let mut starts: Vec<usize> = std::iter::once(0).chain((1..n).filter(|i| cuts[*i] >= 1.0)).collect();
-        join(&self.lines, &cuts, &mut starts);
-        if by.verses {
-            part_long_ones(&self.lines, &mut starts);
+            part_long_ones(&self.lines, &sure, &mut starts);
         }
         let ends = starts.iter().skip(1).copied().chain([n]);
-        let mut parts: Vec<Part> = starts
+        let mut stanzas: Vec<Part> = starts
             .iter()
             .zip(ends)
-            .map(|(a, b)| Part { lines: *a..b, kind: Section::Any, tune: 0, singer: most(&self.lines[*a..b]), handed: false })
+            .map(|(a, b)| Part { lines: *a..b, kind: Section::Any, tune: 0, singer: most(&self.lines[*a..b]), handed: around(*a).any(hands) })
             .collect();
-        name(self, &texts, &mut parts);
-        for i in 1..parts.len() {
-            parts[i].handed = parts[i].singer != parts[i - 1].singer;
+        name(self, &texts, hints, &mut stanzas);
+        let mut parts = join(self, &sure, &stanzas);
+        for i in 0..parts.len() {
+            parts[i].handed = i > 0 && parts[i].singer != parts[i - 1].singer;
         }
         parts
     }
@@ -171,143 +202,224 @@ fn most(lines: &[SongLine]) -> u8 {
     lines.iter().map(|l| l.singer).rev().max_by_key(|s| count(*s)).unwrap_or(0)
 }
 
-fn verses(lines: &[SongLine], texts: &[Vec<String>], cuts: &mut [f32]) {
-    let n = lines.len();
-    let gap = |i: usize| (lines[i].start - lines[i - 1].end) as f32;
-    let marked = |any: bool| (1..n).filter(|i| lines[*i].opens.is_some_and(|o| any || o != Section::Any)).count();
-    // A blank after every line or two says nothing.
-    let blanks = marked(true) * 2 <= n;
-    for i in 1..n {
-        cuts[i] = match lines[i].opens {
-            Some(Section::Any) if blanks => 2.0,
-            Some(Section::Any) | None => 0.0,
-            Some(_) => 3.0,
-        };
+/// Whether somebody else takes over with a line, and not just for a word in between.
+fn hands_over(lines: &[SongLine], i: usize) -> bool {
+    if i == 0 || lines[i].singer == lines[i - 1].singer {
+        return false;
     }
-    let known = cuts.iter().filter(|c| **c > 0.0).count();
-    // Now and then a stanza is missing, and a silence always is an end.
-    let silence = if known > 1 { 7.0 } else { 4.5 };
-    for i in 1..n {
-        cuts[i] += 1.6 * ((gap(i) - silence * 0.6) / (silence * 0.4)).clamp(0.0, 2.0);
-    }
-    if known > 1 && n / (known + 1) <= 14 {
-        return;
-    }
-    // Nobody has marked them. The line each is a repetition of, or itself.
-    let first: Vec<usize> = (0..n).map(|i| (0..i).find(|&j| alike(&texts[i], &texts[j])).unwrap_or(i)).collect();
-    let back = |i: usize| (0..n).any(|j| j != i && first[j] == first[i]);
-    // Runs of lines that come back in the same order. One alone may be chance, or a refrain.
-    let mut run = vec![false; n];
-    for i in 1..n {
-        let follows = first[i] == first[i - 1] + 1 || first[i] == first[i - 1];
-        if back(i) && back(i - 1) && follows && first[i - 1] != i - 1 {
-            for k in [i - 1, i] {
-                run[k] = true;
-                (0..n).filter(|&j| first[j] == first[k]).for_each(|j| run[j] = true);
-            }
-        }
-    }
-    for i in 1..n {
-        let again = run[i] && run[i - 1] && first[i] < first[i - 1];
-        if run[i] != run[i - 1] || again {
-            cuts[i] += 1.3;
-        }
-        // A breath that is longer than the others.
-        cuts[i] += 0.5 * ((gap(i) - 1.2) / 2.0).clamp(0.0, 1.0);
-    }
+    let own = |l: &&SongLine, who: u8| l.singer == who;
+    let last = lines[i..].iter().take_while(|l| own(l, lines[i].singer)).last().map_or(0.0, |l| l.end);
+    let first = lines[..i].iter().rev().take_while(|l| own(l, lines[i - 1].singer)).last().map_or(0.0, |l| l.start);
+    last - lines[i].start > 7.5 && lines[i].start - first > 5.0
 }
 
-/// Whether two lines are the same but for a word or so.
-fn alike(a: &[String], b: &[String]) -> bool {
-    if a == b {
-        return true;
-    }
-    let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
-    let same = short.iter().filter(|w| long.contains(w)).count();
-    long.len() > 3 && same * 4 >= long.len() * 3
+/// The silence before a line, over what is usual between two lines of the song.
+fn breaths(lines: &[SongLine]) -> Vec<f64> {
+    let gap = |i: usize| (lines[i].start - lines[i - 1].end).max(0.0);
+    let mut all: Vec<f64> = (1..lines.len()).map(gap).collect();
+    all.sort_by(f64::total_cmp);
+    let usual = all.get(all.len() / 2).copied().unwrap_or(0.0).min(1.5);
+    (0..lines.len()).map(|i| if i > 0 { gap(i) - usual } else { 0.0 }).collect()
 }
 
-/// Takes out the starts of parts that are over too soon, the least certain first.
-fn join(lines: &[SongLine], cuts: &[f32], starts: &mut Vec<usize>) {
-    loop {
-        // It stays for a moment, but a silence after it does not make it any longer.
-        let long = |k: usize| {
-            let next = starts.get(k + 1).copied().unwrap_or(lines.len());
-            let end = lines[next - 1].end + 2.5;
-            lines.get(next).map_or(end, |l| end.min(l.start)) - lines[starts[k]].start
-        };
-        // Of its two ends, the one there is less to say for.
-        let least = (0..starts.len()).filter(|&k| long(k) < SHORT && starts.len() > 1).flat_map(|k| [k, k + 1]).filter(|&k| k > 0 && k < starts.len());
-        let Some(k) = least.min_by(|a, b| cuts[starts[*a]].total_cmp(&cuts[starts[*b]])) else { return };
-        starts.remove(k);
-    }
+/// How sure it is that a stanza begins with each line: what those who wrote the song down say,
+/// and what the song itself gives away where they are silent or do not agree.
+fn sure(song: &Song, hints: &Hints) -> Vec<f32> {
+    let lines = &song.lines;
+    let marks: Vec<usize> = (1..lines.len()).filter(|i| lines[*i].opens.is_some()).collect();
+    let named = lines.iter().filter(|l| l.opens.is_some_and(|o| o != Section::Any)).count() > 1;
+    let known = named || crate::versions::sound(&marks, lines.len());
+    let breath = breaths(lines);
+    crate::breaks::likely(song, hints)
+        .into_iter()
+        .enumerate()
+        .map(|(i, guess)| {
+            let l = &lines[i];
+            let said = match l.opens {
+                _ if l.agreed > 0.0 => l.agreed,
+                Some(_) if known => 1.0,
+                _ => 0.0,
+            };
+            // Nobody is in the middle of a verse when nobody has sung for a while.
+            let silence = ((breath[i] - 3.5) / 3.0).clamp(0.0, 0.9) as f32;
+            let sure = if known { said + 0.3 * (guess - 0.5) } else { guess - 0.1 };
+            sure.max(silence).clamp(0.0, 1.0)
+        })
+        .collect()
 }
 
-/// Parts what goes on for too long, where it takes a breath, best after four lines or eight.
-fn part_long_ones(lines: &[SongLine], starts: &mut Vec<usize>) {
+/// Parts what goes on for very long without a mark, but only where something speaks for it.
+fn part_long_ones(lines: &[SongLine], sure: &[f32], starts: &mut Vec<usize>) {
+    let breath = breaths(lines);
     let mut k = 0;
     while k < starts.len() {
         let (a, b) = (starts[k], starts.get(k + 1).copied().unwrap_or(lines.len()));
         let (from, to) = (lines[a].start, lines[b - 1].end);
-        if to - from <= LONG {
-            k += 1;
-            continue;
-        }
-        let good = |i: usize| {
-            let breath = ((lines[i].start - lines[i - 1].end) * 0.8).clamp(0.0, 2.0);
-            let even = if (i - a) % 4 == 0 { 0.9 } else if (i - a) % 2 == 0 { 0.4 } else { 0.0 };
-            // Two halves, or a third and what may be parted again.
-            let off = ((lines[i].start - from) / (to - from) - 0.5).abs() * 2.0;
-            breath + even - off * 1.6
-        };
-        let fits = |i: &usize| lines[*i].start - from > SHORT * 1.4 && to - lines[*i].start > SHORT * 1.4;
-        match (a + 1..b).filter(fits).max_by(|x, y| good(*x).total_cmp(&good(*y))) {
+        let fits = |i: &usize| lines[*i].start - from > 14.0 && to - lines[*i].start > 14.0;
+        let says = |i: usize| sure[i].max(0.0) as f64 + (breath[i] * 0.4).clamp(0.0, 0.8);
+        // The nearer to the middle the better.
+        let good = |i: usize| says(i) - 0.4 * ((lines[i].start - from) / (to - from) - 0.5).abs();
+        let at = (a + 1..b).filter(fits).filter(|i| says(*i) > 0.42).max_by(|x, y| good(*x).total_cmp(&good(*y)));
+        match at.filter(|_| to - from > LONG) {
             Some(i) => starts.insert(k + 1, i),
             None => k += 1,
         }
     }
 }
 
-/// Finds out which parts are the same, and what they are.
-fn name(song: &Song, texts: &[Vec<String>], parts: &mut [Part]) {
+/// Finds out which stanzas are the same, and what they are.
+fn name(song: &Song, texts: &[Vec<String>], hints: &Hints, parts: &mut [Part]) {
     let lines = &song.lines;
+    // A line may begin otherwise and end the same: "or you'll be left in the dust".
+    let ends = |a: &[String], b: &[String]| {
+        let run = a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count();
+        run > 2 && run * 2 >= a.len().max(b.len())
+    };
+    let close = |i: usize, j: usize| alike(&texts[i], &texts[j]) || ends(&texts[i], &texts[j]);
     let same = |a: &Part, b: &Part| {
-        let shared = |a: &Part, b: &Part| a.lines.clone().filter(|&i| b.lines.clone().any(|j| alike(&texts[i], &texts[j]))).count();
+        let shared = |a: &Part, b: &Part| a.lines.clone().filter(|&i| b.lines.clone().any(|j| close(i, j))).count();
         let (a_len, b_len) = (a.lines.len(), b.lines.len());
-        let begins = a_len.min(b_len) > 2 && (0..2).all(|k| alike(&texts[a.lines.start + k], &texts[b.lines.start + k]));
+        let begins = a_len.min(b_len) > 2 && (0..2).all(|k| close(a.lines.start + k, b.lines.start + k));
         begins || shared(a, b).min(shared(b, a)) * 5 >= a_len.max(b_len) * 3
     };
     for i in 0..parts.len() {
-        let said = lines[parts[i].lines.start].opens.unwrap_or(Section::Any);
-        let old = (0..i).find(|&j| same(&parts[i], &parts[j]));
-        parts[i].tune = old.map_or(i, |j| parts[j].tune);
-        parts[i].kind = said;
+        parts[i].tune = (0..i).find(|&j| same(&parts[i], &parts[j])).map_or(i, |j| parts[j].tune);
+        parts[i].kind = lines[parts[i].lines.start].opens.unwrap_or(Section::Any);
     }
-    let times = |parts: &[Part], tune: usize| parts.iter().filter(|p| p.tune == tune).count();
-    // The title is what everybody waits for.
-    let title: Vec<String> = normalize(&crate::matcher::clean_title(&song.title)).split(' ').filter(|w| w.len() > 2).map(String::from).collect();
-    let named = |p: &Part| !title.is_empty() && p.lines.clone().any(|l| title.iter().all(|w| texts[l].contains(w)));
-    let hook = (0..parts.len())
-        .filter(|&i| times(parts, parts[i].tune) > 1)
-        .max_by_key(|&i| (named(&parts[i]), times(parts, parts[i].tune), parts[i].lines.len(), std::cmp::Reverse(i)))
-        .map(|i| parts[i].tune);
-    let mut hooks = 0;
-    for i in 0..parts.len() {
-        let p = &parts[i];
-        let next = parts.get(i + 1);
-        if p.kind == Section::Any {
-            let after = i > 0 && parts[i - 1].kind == Section::Chorus;
-            parts[i].kind = match () {
-                _ if Some(p.tune) == hook => Section::Chorus,
-                _ if times(parts, p.tune) > 1 && next.is_some_and(|n| Some(n.tune) == hook) => Section::Lead,
-                _ if times(parts, p.tune) > 1 => Section::Chorus,
-                _ if hooks > 1 && after && next.is_some() => Section::Bridge,
+    let times = |tune: usize| parts.iter().filter(|p| p.tune == tune).count();
+    let told = |p: &Part| parts.iter().filter(|q| q.tune == p.tune).map(|q| q.kind).find(|k| *k != Section::Any);
+    let hook = hook(lines, texts, &song.title, hints, parts);
+    let is_hook = |i: usize| parts.get(i).is_some_and(|p| Some(p.tune) == hook);
+    let hooks: Vec<usize> = (0..parts.len()).filter(|i| is_hook(*i) && !is_hook(i.wrapping_sub(1))).collect();
+    // Whether it goes with the chorus: nearly always has it on that side, and is there most times
+    // that it comes.
+    let with = |tune: usize, side: fn(usize) -> usize| {
+        let all = || (0..parts.len()).filter(|i| parts[*i].tune == tune);
+        let there = all().filter(|i| is_hook(side(*i))).count();
+        let first = is_hook(0) as usize;
+        there > 0 && there * 3 >= all().count() * 2 && there * 2 >= hooks.len() - first.min(hooks.len())
+    };
+    let long = |p: &Part| lines[p.lines.end - 1].end - lines[p.lines.start].start;
+    let chorus = parts.iter().filter(|p| Some(p.tune) == hook).map(long).fold(0.0, f64::max);
+    let before = |tune: usize, i: usize| parts[..i].iter().any(|p| p.tune == tune);
+    let breath = breaths(lines);
+    let words: std::collections::HashSet<&String> = texts.iter().flatten().filter(|w| !hums(w)).collect();
+    let kinds: Vec<Section> = (0..parts.len())
+        .map(|i| {
+            let p = &parts[i];
+            let long = long(p);
+            let hums = p.lines.clone().flat_map(|l| &texts[l]).filter(|w| !words.contains(w)).count();
+            let sung: usize = p.lines.clone().map(|l| texts[l].len()).sum();
+            match told(p) {
+                Some(said) => said,
+                _ if is_hook(i) => Section::Chorus,
+                _ if times(p.tune) > 1 && with(p.tune, |i| i + 1) => Section::Lead,
+                // What is sung right on, and not for much longer than the chorus itself, is its end.
+                // Or the most of it, if what comes back first is but a line.
+                _ if times(p.tune) > 1 && with(p.tune, |i| i.wrapping_sub(1)) && breath[p.lines.start] < 2.5 && long < (1.5 * chorus).max(if chorus < 10.0 { 32.0 } else { 0.0 }) => Section::Chorus,
+                _ if i == 0 && parts.len() > 2 && (long < 8.0 || hums * 2 > sung) => Section::Intro,
+                _ if hooks.len() > 1 && i > hooks[hooks.len() - 1] => Section::Outro,
+                _ if hooks.len() > 2 && i > hooks[1] && i < hooks[hooks.len() - 1] && !before(p.tune, hooks[1]) => Section::Bridge,
                 _ => Section::Verse,
-            };
-        }
-        let again = i > 0 && parts[i - 1].kind == Section::Chorus;
-        hooks += (parts[i].kind == Section::Chorus && !again) as usize;
+            }
+        })
+        .collect();
+    parts.iter_mut().zip(kinds).for_each(|(p, kind)| p.kind = kind);
+}
+
+/// Whether it is only a sound.
+pub(crate) fn hums(word: &str) -> bool {
+    const SOUNDS: &str = " oh ooh oooh ah aah ay ayy hey yeah yea ya yah woah whoa wo uh huh mm mmm hmm la na da do doo ba eh eeh ey o a ha ho yo ";
+    SOUNDS.contains(&format!(" {word} "))
+}
+
+/// The tune that is the chorus.
+fn hook(lines: &[SongLine], texts: &[Vec<String>], title: &str, hints: &Hints, parts: &[Part]) -> Option<usize> {
+    // The title is what everybody waits for.
+    let title: Vec<String> = words(&crate::matcher::clean_title(title));
+    let small = |w: &String| title.len() > 2 && w.chars().count() < 3 && w.is_ascii();
+    let title: Vec<&String> = title.iter().filter(|w| !small(w)).collect();
+    let titled = |p: &Part| !title.is_empty() && p.lines.clone().any(|l| title.iter().all(|w| texts[l].contains(w)));
+    let worth = |tune: usize| {
+        let own = || parts.iter().filter(move |p| p.tune == tune);
+        let times = own().count();
+        let most = own().map(|p| p.lines.len()).max().unwrap_or(0);
+        // Where somebody has marked a chorus, it begins with this one, or is somewhere in it.
+        let there = |(from, _): (f64, f64)| {
+            let near = |p: &Part| (1.0 - ((lines[p.lines.start].start - from).abs() - 0.8).max(0.0) / 2.0).max(0.0);
+            let within = |p: &Part| (lines[p.lines.start].start < from && from < lines[p.lines.end - 1].start) as u8 as f64 * 0.35;
+            own().map(|p| near(p).max(within(p))).fold(0.0, f64::max)
+        };
+        let told = own().any(|p| p.kind == Section::Chorus);
+        // Longer than any chorus, it is only the part of the song that somebody likes best.
+        let there = hints.chorus.map_or(0.0, |c| there(c) * if c.1 - c.0 < 42.0 { 1.0 } else { 0.4 });
+        let said = own().filter(|p| titled(p)).count() as f64 / times as f64;
+        let again = (times.min(5) as f64 - 1.0) * 0.8;
+        10.0 * told as u8 as f64 + 2.4 * there + 1.6 * said + again + 0.15 * most.min(6) as f64
+    };
+    let may = |p: &&Part| p.kind == Section::Chorus || p.kind == Section::Any;
+    let best = parts.iter().filter(may).map(|p| p.tune).max_by(|a, b| worth(*a).total_cmp(&worth(*b)).then(b.cmp(a)))?;
+    // What comes once and has nothing to say for itself is no chorus.
+    let again = parts.iter().filter(|p| p.tune == best).count() > 1;
+    (worth(best) > if again { 1.2 } else { 2.2 }).then_some(best)
+}
+
+/// Which stanzas belong together. A cut has to be worth it, and what it leaves has to last.
+fn join(song: &Song, sure: &[f32], parts: &[Part]) -> Vec<Part> {
+    use Section::*;
+    let lines = &song.lines;
+    let breath = breaths(lines);
+    let worth = |k: usize| {
+        let (a, b, at) = (&parts[k - 1], &parts[k], parts[k].lines.start);
+        let turn = match (a.kind, b.kind) {
+            (Chorus, Chorus) => -0.9,
+            (_, Chorus) => 2.0,
+            (Chorus, _) => 1.8,
+            (Bridge, Bridge) => -0.7,
+            (Bridge, _) | (_, Bridge) => 1.4,
+            (_, Lead) => 0.8,
+            (_, Outro) | (Intro, _) => 0.6,
+            (Lead, _) => 1.0,
+            _ => -0.7,
+        };
+        let pause = (breath[at] / 4.0).clamp(0.0, 1.0);
+        turn + 0.6 * sure[at] as f64 + 1.1 * pause + if b.handed { 1.6 } else { 0.0 }
+    };
+    // A silence after the last word does not make it any longer.
+    let long = |from: usize, to: usize| {
+        let over = lines[parts[to - 1].lines.end - 1].end + 2.5;
+        parts.get(to).map_or(over, |p| over.min(lines[p.lines.start].start)) - lines[parts[from].lines.start].start
+    };
+    let price = |long: f64| match long {
+        _ if long < 5.0 => 9.0,
+        _ if long < 10.0 => (10.0 - long) * 0.7,
+        _ if long < 36.0 => 0.0,
+        _ => (long - 36.0) * 0.045,
+    };
+    // The best way to join all up to each.
+    let n = parts.len();
+    let mut best = vec![(0.0, 0); n + 1];
+    for to in 1..=n {
+        let ways = (0..to).map(|from| (best[from].0 + if from > 0 { worth(from) } else { 0.0 } - price(long(from, to)), from));
+        best[to] = ways.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_default();
     }
+    let mut out = Vec::new();
+    let mut to = n;
+    while to > 0 {
+        let from = best[to].1;
+        let own = &parts[from..to];
+        // It is called what most of it is.
+        let much = |p: &Part| {
+            let of = |q: &&Part| q.kind == p.kind;
+            own.iter().filter(of).map(|q| lines[q.lines.end - 1].end - lines[q.lines.start].start).sum::<f64>()
+        };
+        let main = own.iter().rev().max_by(|a, b| much(a).total_cmp(&much(b))).unwrap_or(&own[0]);
+        let all = own[0].lines.start..own[own.len() - 1].lines.end;
+        out.push(Part { singer: most(&lines[all.clone()]), lines: all, ..main.clone() });
+        to = from;
+    }
+    out.reverse();
+    out
 }
 
 #[cfg(test)]
@@ -383,8 +495,8 @@ mod tests {
             at += step;
         };
         for part in 0..6 {
-            for k in 0..4 {
-                put(if part % 2 == 1 { chorus[k].to_string() } else { verse(part / 2, k) }, 3.0);
+            for (k, line) in chorus.iter().enumerate() {
+                put(if part % 2 == 1 { line.to_string() } else { verse(part / 2, k) }, 3.0);
             }
             if blank {
                 put(String::new(), 0.5);
@@ -397,44 +509,56 @@ mod tests {
     fn verses_and_choruses_are_found_marked_or_not() {
         for blank in [true, false] {
             let s = song(&whole(blank));
-            let parts = s.parts(ALL);
+            let parts = s.parts(ALL, &Hints::default());
             let lines: Vec<_> = parts.iter().map(|p| p.lines.clone()).collect();
             assert_eq!(lines, [0..4, 4..8, 8..12, 12..16, 16..20, 20..24], "blank lines: {blank}");
             use Section::*;
             assert_eq!(parts.iter().map(|p| p.kind).collect::<Vec<_>>(), [Verse, Chorus, Verse, Chorus, Bridge, Chorus]);
             assert_eq!(parts.iter().map(|p| p.tune).collect::<Vec<_>>(), [0, 1, 2, 1, 4, 1]);
-            assert_eq!(s.parts(By { verses: false, singers: true }).len(), 1);
+            assert_eq!(s.parts(By { verses: false, singers: true }, &Hints::default()).len(), 1);
         }
+    }
+
+    #[test]
+    fn a_singer_may_come_in_before_the_verse() {
+        let mut s = Song::new(&Track::default(), &crate::demo::lyrics());
+        // The last line of the chorus is Juno's already.
+        assert_eq!([6, 7, 8].map(|i| s.lines[i].singer), [0, 1, 1]);
+        let at = |s: &Song| s.parts(ALL, &Hints::default()).iter().map(|p| (p.lines.start, p.singer, p.handed)).collect::<Vec<_>>();
+        assert_eq!(at(&s), [(0, 0, false), (4, 0, false), (8, 1, true), (12, 0, true)]);
+        // Nor does one who takes over after its first line.
+        s.lines.iter_mut().enumerate().for_each(|(i, l)| l.singer = (9..12).contains(&i) as u8);
+        assert_eq!(at(&s), [(0, 0, false), (4, 0, false), (8, 1, true), (12, 0, true)]);
     }
 
     #[test]
     fn another_singer_takes_over_unless_it_is_every_other_line() {
         let mut s = song(&whole(true));
         s.lines[10..].iter_mut().for_each(|l| l.singer = 1);
-        let at = |s: &Song, by: By| s.parts(by).iter().map(|p| (p.lines.start, p.handed)).collect::<Vec<_>>();
-        // Six seconds of the second verse are too little for each of them.
+        let at = |s: &Song, by: By| s.parts(by, &Hints::default()).iter().map(|p| (p.lines.start, p.handed)).collect::<Vec<_>>();
         assert_eq!(at(&s, By { verses: false, singers: true }), [(0, false), (10, true)]);
-        assert!(at(&s, ALL).contains(&(10, true)) || at(&s, ALL).contains(&(8, true)), "{:?}", at(&s, ALL));
+        // Six seconds of the second verse are too little for each of them, so it is sung to its end.
+        assert_eq!(at(&s, ALL)[2..4], [(8, false), (12, true)]);
         s.lines.iter_mut().enumerate().for_each(|(i, l)| l.singer = (i % 2) as u8);
         assert!(at(&s, ALL).len() <= 7);
-        assert!(s.parts(ALL).iter().all(|p| p.lines.len() > 1));
+        assert!(s.parts(ALL, &Hints::default()).iter().all(|p| p.lines.len() > 1));
     }
 
     #[test]
-    fn long_parts_are_parted_and_short_ones_joined() {
+    fn a_part_is_only_parted_where_something_speaks_for_it() {
         // Forty lines and nothing to go by.
         let numbers = ["red", "blue", "green", "white", "black"];
-        let text: String = (0..40).map(|i| format!("[{:02}:{:02}.00]{} {} house {}\n", i * 3 / 60, i * 3 % 60, numbers[i % 5], numbers[i / 8], "a".repeat(i + 1))).collect();
-        let s = song(&text);
-        let parts = s.parts(ALL);
-        let long = |p: &Part| s.lines[p.lines.end - 1].end - s.lines[p.lines.start].start;
-        assert!(parts.len() >= 4 && parts.iter().all(|p| (SHORT - 2.5..=LONG).contains(&long(p))), "{:?}", parts.iter().map(long).collect::<Vec<_>>());
-        assert_eq!(parts[0].lines.start, 0);
-        assert!(parts.windows(2).all(|p| p[0].lines.end == p[1].lines.start) && parts.last().unwrap().lines.end == 40);
+        let text = |pause: usize| -> String {
+            let at = |i: usize| i * 3 + if i >= 20 { pause } else { 0 };
+            (0..40).map(|i| format!("[{:02}:{:02}.00]{} {} house {}\n[{:02}:{:02}.00]\n", at(i) / 60, at(i) % 60, numbers[i % 5], numbers[i / 8], "a".repeat(i + 1), (at(i) + 2) / 60, (at(i) + 2) % 60)).collect()
+        };
+        let starts = |s: &Song| s.parts(ALL, &Hints::default()).iter().map(|p| p.lines.start).collect::<Vec<_>>();
+        // Where all of them breathe, that is where it is.
+        assert!(starts(&song(&text(6))).contains(&20));
         // Blank lines everywhere say nothing.
         let s = song(&(0..12).map(|i| format!("[00:{:02}.00]line {}\n[00:{:02}.00]\n", i * 2 + 1, "x".repeat(i + 1), i * 2 + 2)).collect::<String>());
-        assert!(s.parts(ALL).len() <= 3);
-        assert!(Song::default().parts(ALL).is_empty());
-        assert_eq!(song("[00:01.00]oh").parts(ALL).len(), 1);
+        assert!(s.parts(ALL, &Hints::default()).len() <= 3);
+        assert!(Song::default().parts(ALL, &Hints::default()).is_empty());
+        assert_eq!(song("[00:01.00]oh").parts(ALL, &Hints::default()).len(), 1);
     }
 }

@@ -15,6 +15,10 @@ Within a song the style changes with every verse, chorus and singer, and the cam
 
 ![Four cuts from one style to another](docs/cuts.gif)
 
+And for a moment it goes with the words. A spider brings its web:
+
+![The words of a verse move onto a spider's web, and off it again with the chorus](docs/words.gif)
+
 ![Five of the styles: Marquee, Stretch, Echo, Cylinder and Reveal](docs/portfolio.gif)
 
 ![Magnetic Rose and Record, where words come out of the flower and off the needle](docs/magnetic.gif)
@@ -41,8 +45,9 @@ All of them can be changed in Settings.
 
 - **Players.** Follows Spotify, Apple Music, and other players that use the Windows media controls. Browsers are off until you turn them on. Play, pause, skip, seek, shuffle and repeat work from Lyra's window.
 - **28 styles.** Kinetic: Butter, Ship, Fisheye, Visual, Fisheye Visual, Wall, Slot Machine, Silk. Portfolio, after the type on award-winning designers' sites: Marquee, Stretch, Echo, Cylinder, Reveal. Scenes: Codestyle, Codestyle Visual, Branches, Web, Constellation. Magnetic: Record, Magnetic Rose (both part around your pointer). Phone: Messages, Money, Map, Notifications. Only in Lyra: Karaoke, Neon, Solo, Caption.
-- **Another style with every verse.** When a verse, a chorus or a bridge begins, or another singer takes over, the words move on to another style: the camera flies through the old ones, pulls back, whips to the side or goes round a corner, or they burst, fall, or flip over into the new ones. It never happens in the middle of a line, and a chorus that comes back comes back as it was. A slider sets how far the camera goes, and a switch turns it all off.
-- **It knows the song.** Lyra finds the verses and choruses by itself, looks up the genre, the mood and the tempo, and picks styles to fit: loud ones for a loud chorus, quiet ones for a sad song. Or it takes them from your own list, or leaves it to chance.
+- **Another style with every verse.** When a verse, a chorus or a bridge begins, or another singer takes over, the words move on to another style: the camera flies through the old ones, pulls back, whips to the side or goes round a corner, or they burst, fall, or flip over into the new ones. It never happens in the middle of a line, or while a verse is still going, and a chorus that comes back comes back as it was. A slider sets how far the camera goes, and a switch turns it all off.
+- **Pictures of what is sung.** A spider brings its web, stars a sky, roses a rose, a highway a map, a ringing phone a stack of alerts: for a moment, and then back to the style of the verse. A chorus that is all about one of them is played in it all the way. Lyra knows the words for them in English, Spanish, Portuguese, French, German, Italian, Turkish, Russian, Hindi, Chinese, Japanese and Korean. This has a switch of its own.
+- **It knows the song.** Lyra finds the verses and choruses by itself, also where nobody has marked them. It looks up the genre, the mood and the tempo, reads how loud and how glad the words are, and picks styles to fit: loud ones for a loud chorus, quiet ones for a sad song, and none that would look out of place. A strip on the Styles page shows what comes when, and why. Or it takes styles from your own list, or leaves it to chance.
 - **Another style after each song.** The next in your list, one that fits the song, or one by chance.
 - **A camera.** It comes closer as a part of the song goes on, gives a little with the beat, and where there are more words than one looks at at once, it goes to the one being sung. It is held rather than bolted down. No two words come and go quite alike, some leave a little askew, and those that stay up long stop standing quite still. A slider for each sets how much.
 - **Colour.** Words and light take the colour the album cover is remembered by, song by song; or choose your own.
@@ -57,8 +62,8 @@ All of them can be changed in Settings.
 ## Good to know
 
 - **The real lock screen.** Windows does not let apps draw on it. The stage and the screen saver take its place; neither guards the computer.
-- **Word timing.** Lyrics come from [LRCLIB](https://lrclib.net), NetEase Cloud Music and the [AMLL TTML Database](https://github.com/amll-dev/amll-ttml-db), whose lyrics are timed by hand and say who sings. All of them time every word of many songs; for the others, Lyra estimates the words from their lines. It compares the versions it finds, so lyrics that were timed to another cut of the song are moved into place. NetEase, which also knows genre, mood and tempo, has no public API, so that source may stop working; it can be turned off in Settings.
-- **Privacy.** The title, artist and length of a song are sent to LRCLIB and NetEase to find its lyrics, and NetEase's number for the song to GitHub, where the AMLL lyrics are. To move with the beat, Lyra turns what the computer plays into one loudness number, and keeps none of it. There is no account and no telemetry.
+- **Word timing.** Lyrics come from [LRCLIB](https://lrclib.net), NetEase Cloud Music and the [AMLL TTML Database](https://github.com/amll-dev/amll-ttml-db), whose lyrics are timed by hand and say who sings. All of them time every word of many songs; for the others, Lyra estimates the words from their lines. It compares the versions it finds, so lyrics that were timed to another cut of the song are moved into place, and where they do not agree on where a verse begins, the most say so. NetEase, which also knows genre, mood, tempo and where the chorus begins, has no public API, so that source may stop working; it can be turned off in Settings.
+- **Privacy.** The title, artist and length of a song are sent to LRCLIB and NetEase to find its lyrics, and NetEase's number for the song to GitHub, where the AMLL lyrics are. If NetEase does not know the genre, Apple's public music search is asked for it, with the title and the artist. To move with the beat, Lyra turns what the computer plays into one loudness number, and keeps none of it. There is no account and no telemetry.
 - **Files.** Settings, saved lyrics and your own lyrics are in `%APPDATA%\Lyra`.
 
 ## Build it

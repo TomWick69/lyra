@@ -1,0 +1,192 @@
+# What words in a song are about, for the styles that show just that.
+#
+# [topic] is followed by lines of words, each line with how sure a word is to be about it, in
+# percent. An underscore stands for a space. What is at 0 looks like it and is not: a "rock star"
+# is not in the sky. "dice@en" counts only in a song in English.
+# English words are also found as "running", "runnin'", "runs" and "runner", unless one of these is
+# listed itself. Accents and capitals do not matter.
+
+[spider]
+100 spider spiderman spider_man spidey web spiderweb cobweb webbed tarantula black_widow arachnid itsy_bitsy daddy_long_legs web_slinger peter_parker spider_verse spider_sense
+100 araña arañas telaraña telarañas hombre_araña aranha aranhas teia teias araignee araignees toile_daraignee spinne spinnen spinnennetz ragno ragni ragnatela паук пауки паутина
+100 makdi makadi makdee makdiyan makdijaal मकड़ी मकड़ा जाला 蜘蛛 蜘蛛の巣 スパイダー 거미 거미줄 스파이더맨 스파이더 örümcek
+80 venom tangled_web
+60 entangled tangled tangle weave weaving woven jaal
+40 trapped caught_up_in crawl crawling insect creepy sticky thread threads
+0 world_wide_web on_the_web web_page
+
+[stars]
+100 stars starlight starry stardust constellation constellations galaxy galaxies milky_way cosmos cosmic astronaut astronomy orion comet supernova nebula shooting_star shooting_stars north_star falling_star spaceman starman outer_space interstellar starry_night million_stars counting_stars night_sky diamonds_in_the_sky sky_with_diamonds shine_bright_like_a_diamond shining_bright_like_a_diamond
+100 estrella estrellas estrela estrelas etoile etoiles stern sterne sternen stella stelle zvezda звезда звезды звёзды yildiz yildizlar galaxia constelacion constelaciones
+100 taare taaron taaro taara tare taron sitaare sitaaron sitaara sitare sitaron sitara तारे तारों तारा सितारे सितारों सितारा 星 星空 流星 銀河 银河 星座 星光 星星 별 별빛 별들 별자리 은하수 유성
+80 like_a_diamond like_diamonds universe planets planet telescope starboy star_boy stargirl rocket_ship space_oddity apollo zodiac universo 宇宙 우주 夜空 밤하늘 star_wars
+60 moon moonlight moonlit orbit eclipse satellite satellites jupiter saturn neptune aurora luna lune mond lua chaand chand chanda chandni चाँद चांद चंदा 月亮 月光 月明かり 달빛 star
+40 diamond diamonds sky skies space rocket mars venus heavens cielo ciel himmel ceu aasman aasmaan asmaan aasma falak ambar आसमान आसमां 天空 空 하늘 月
+0 stare stares stared staring movie_star movie_stars rap_star rap_stars rock_star rock_stars pop_star pop_stars porn_star porn_stars all_star all_stars five_star five_stars film_star film_stars tv_star be_a_star im_a_star youre_a_star big_star star_quality 明星 星期 sky_high 이별 특별 별로
+
+[flowers]
+100 roses flower flowers petal petals blossom blossoms sunflower sunflowers wildflower wildflowers bouquet tulip tulips lilies orchid orchids daisies cherry_blossom rosebud thorn thorns every_rose a_rose red_rose the_rose rose_garden like_a_rose rose_petals kiss_from_a_rose flower_boy
+100 flor flores florecita petalo petalos girasol girasoles fleur fleurs blume blumen rosen fiore fiori цветы цветок роза розы çiçek gül
+100 gulaab gulab gulaabon phool phoolon phoolo phul गुलाब फूल फूलों 花 花びら 薔薇 バラ 桜 桜の花 向日葵 ひまわり 花瓣 玫瑰 꽃 꽃잎 꽃길 꽃들 장미 벚꽃
+80 rose bloom blooming in_bloom lily daisy lotus magnolia carnation marigold lilac jasmine blooms rosas
+60 garden lavender violets jardin jardim giardino garten gulabi chaman rosa bagh bageecha बाग 花园 정원
+0 sun_rose rose_up i_rose he_rose she_rose they_rose we_rose it_rose rose_from rose_to flower_of_scotland gold_rose 花火 烟花 煙花 花钱 花時間 花时间 불꽃 champagne_rose
+
+[music]
+100 vinyl record_player turntable turntables gramophone phonograph jukebox broken_record old_records spinning_records spin_that_record play_that_record my_records favorite_record needle_drop on_vinyl side_b b_side crate_digging long_play
+100 vinilo tocadiscos schallplatte plattenspieler レコード 唱片 黑胶 레코드
+80 records dj deejay mixtape boombox stereo on_the_radio play_that_song play_our_song play_my_song playing_our_song play_the_music turn_the_music_up turn_up_the_music on_repeat playlist phonk soundsystem sound_system dj_play
+60 radio melody symphony rewind musica musique musik sangeet संगीत 音楽 音乐 音樂 음악 旋律 メロディー 멜로디 record saxophone
+40 music rhythm bass song songs beat cancion chanson gaana geet dhun गाना गीत melodia ritmo tune guitar piano violin
+0 recorded for_the_record on_record off_the_record set_the_record break_the_record criminal_record track_record world_record beat_me beat_you beat_up beat_it beat_them recording heart_beat
+
+[money]
+100 money cash dollar dollars dolla benjamins bankroll bank_account millionaire billionaire paycheck payday cash_app venmo moolah guap secure_the_bag credit_card dollar_bill dollar_bills price_tag getting_paid get_paid ka_ching cha_ching c_r_e_a_m hundred_bands hundred_racks money_trees
+100 dinero billetes pesos dinheiro grana fric thune geld soldi@it denaro деньги бабки
+100 paisa paise paiso paison rupaiya rupaye rupees rokda पैसा पैसे पैसों रुपया お金 マネー 钱 錢 金钱 钞票 돈 머니
+80 racks stacks bucks millions wealthy bills wallet euros coins plata@es millonario daulat दौलत salary bag_secured
+60 rich paid bands coin expensive pay fortune profit taxes tax rent spend spending diamonds_on my_diamonds riches gold_chain rolex bentley lambo lamborghini ferrari maybach crore amir ameer
+40 gold broke buy bought diamond diamonds bag dough price cost worth luxury designer gucci prada
+0 pay_attention paid_attention paying_attention pay_the_price for_the_money_honey filthy_rich_in_love
+
+[message]
+100 text_me text_you texted texting texts text_message text_messages your_text my_text dms my_dms your_dms in_my_dms inbox left_on_read on_read emoji emojis snapchat whatsapp imessage group_chat instant_message send_a_message sent_a_message
+100 mensaje mensajes mensagem mensagens sms texto@fr chitthi chitthiyan sandese sandesa चिट्ठी संदेसे 短信 微信 카톡 メッセージ
+80 message messages email dm emails paigaam पैगाम nachricht メール 메시지 문자 답장 typing reply replied unsent message_in_a_bottle love_letter love_letters
+60 letter letters postcard postcards mail carta@es cartas@es carta@pt lettre lettres khat ख़त खत 手紙 편지 消息 text
+40 wrote_you write_you envelope stamp pen
+0 letters_of
+
+[phone]
+100 phone payphone pay_phone cell_phone cellphone telephone hotline voicemail voice_mail missed_call missed_calls facetime iphone notification notifications pick_up_the_phone ring_ring answer_the_phone hotline_bling phone_call phone_calls booty_call on_the_line_with
+100 telefono celular llamada llamadas telefon telefone anruf cellulare फ़ोन फोन fone 電話 电话 手机 スマホ 전화 핸드폰 휴대폰 전화해
+80 dial dialing dialed dial_tone hang_up hung_up hang_up_the llamame ligacao me_liga appelle_moi ruf_mich_an 携帯 폰 call_you_up called_you_up beep sidekick pager paged_me
+60 call_me call_you ringing calls ringtone calling_you calling_me operator llamar battery
+40 call calling called alert screen buzz
+0 call_me_by call_me_a call_me_crazy call_me_what call_me_your call_me_daddy call_me_baby call_you_mine call_you_baby call_it calling_all call_my_name call_your_name calling_my_name called_my_name call_of_duty roll_call close_call curtain_call wake_up_call so_called phone_home_et
+
+[road]
+100 highway highways freeway interstate boulevard country_road country_roads crossroad crossroads map maps gps long_and_winding_road road_trip street_signs open_road thousand_miles route_66 turn_left old_town_road
+100 carretera calles autoroute autobahn estrada strada strade дорога дороги улица mapa carte@fr
+100 raasta raaste raasto raaston rasta raste raahein raahon raahen raah sadak sadkon safar musafir रास्ता रास्ते रास्तों राह राहें राहों सफ़र सफर मुसाफिर सड़क 地図 地图 道路 고속도로 지도
+80 road roads street streets avenue suburbs downtown drivers_license passport calle caminos camino rua ruas rue@fr rues@fr strasse strassen straße straßen galiyan galiyon galiyaan gali गली गलियाँ गलियों 街 街道 골목 거리 길 뉴욕 traveling travelling wandering
+60 journey miles driving drive uptown neighborhood hometown cities route travel road_home way_home find_my_way corner manzil manzilein manzilon मंज़िल मंजिल मंजिलें chemin caminho viaje viagem reise voyage 旅 旅行 道 도시 여행 vegas miami california brooklyn manhattan compton harlem hollywood new_york los_angeles chicago london paris tokyo houston atlanta detroit memphis tennessee texas georgia alabama mumbai delhi bombay punjab
+40 city town walk walking block mile wander barrio ciudad cidade ville stadt città sheher shehar शहर 城市 路 lost
+0 drive_me_crazy drives_me_crazy drive_me_wild drive_you_crazy driving_me_crazy drivin_me_crazy drive_me_mad drive_me_insane drives_me drive_me_out hard_drive walk_away walked_away walk_out walk_the_line lost_my lost_your lost_you wall_street sesame_street around_the_block
+
+[machine]
+100 computer computers hacker hacking hacked cyber cyborg digital matrix algorithm algorithms password passwords download downloading upload internet wifi wi_fi software technologic technology laptop pixels binary hard_drive source_code simulation virtual_reality artificial_intelligence world_wide_web keyboard
+100 computadora ordenador contraseña codigo ordinateur roboter rechner コンピューター コンピュータ プログラム ロボット インターネット デジタル 电脑 電腦 代码 机器人 컴퓨터 로봇 인터넷 디지털
+80 robot robots android coding glitch data program programmed online error virtual on_the_web web_page hack system_failure reboot
+60 machine machines code codes virus delete electronic technological 网络 mecha maquina
+40 system wired wires circuit circuits signal
+0 errores slot_machine slot_machines washing_machine time_machine answering_machine dress_code zip_code area_code bar_code code_red code_of machine_gun
+
+[trees]
+100 trees branches roots leaf forest willow oak evergreen family_tree falling_leaves autumn_leaves leaves_are swinging_vine vines redwood sycamore leaves_fall leaves_turn
+100 arbol arboles bosque ramas raices arvore arvores floresta arbre arbres foret racines baum baume baeume wald wurzeln albero alberi foresta дерево деревья лес
+100 पेड़ पेड़ों shaakh shaakhon 森 森林 木々 枝 树 樹 树叶 樹葉 叶子 葉っぱ 나무 나뭇잎 숲
+80 tree branch vine jungle woods seed seeds ivy maple birch palm_trees raiz hoja hojas feuilles blatter blaetter folhas jangal जंगल 葉
+60 root leaves timber moss grow_old_like nature pine patte 木 根
+40 grow growing grown garden wild earth soil
+0 言葉 money_trees christmas_tree he_leaves she_leaves it_leaves leaves_me leaves_you who_leaves everybody_leaves everyone_leaves nobody_leaves never_leaves always_leaves leaves_a
+
+[lights]
+100 neon neon_lights city_lights bright_lights blinding_lights blinded_by_the_lights flashing_lights nightclub strobe strobe_light strobe_lights disco_ball discotheque nightlife neon_sign neon_signs glow_in_the_dark light_up_the_night put_on_the_red_light
+100 neonlicht neonlichter luces_de_neon neones ネオン 霓虹 霓虹灯 네온 네온사인 неон
+80 disco dance_floor dancefloor street_lights streetlights streetlight street_light red_light traffic_lights traffic_light in_the_club in_da_club at_the_club to_the_club blinded_by_the_light laser lasers ultraviolet spotlight discoteca la_disco disko lichter luces luzes lumieres 불빛 클럽 灯光 夜店 クラブ las_vegas saturday_night friday_night after_hours
+60 club lights glowing glow electric vegas headlights lit_up light_it_up party fiesta balada parties shining shine
+40 bar light midnight tonight night noche nuit nacht notte noite raat रात 夜 밤 光 빛 roshni रोशनी luz lumiere licht dance dancing
+0 bars light_as light_of_my_life light_a light_my light_the light_me light_up_my traffic_jam christmas_lights golf_club all_right good_night
+
+[luck]
+100 casino jackpot slot_machine slot_machines roulette blackjack poker roll_the_dice rolling_dice roll_of_the_dice gambler gambling lottery double_or_nothing ace_of_spades poker_face dice@en royal_flush full_house snake_eyes
+100 apuesta apuestas ruleta loteria tragamonedas カジノ ギャンブル サイコロ 赌场 骰子 도박 카지노 주사위 jua जुआ
+80 gamble bet_on betting bet_it dados wager aces high_stakes
+60 bet luck lucky cards suerte sorte@pt,it kismat naseeb किस्मत नसीब odds chance gluck 幸運 运气 행운
+40 deck chips joker risk win winner
+0 better better_on i_bet you_bet ill_bet bet_you bet_your bet_that bet_shes bet_hes bet_they wanna_bet sim_cards by_chance
+
+[echo]
+100 echo echoes echoing reverb echoed eco@es ecos@es echos@fr goonj गूंज 回声 回音 こだま 메아리 эхо
+80 ghost ghosts haunted haunting haunt haunts phantom mirror mirrors mirror_mirror voices_in_my_head deja_vu reflection reflections fantasma fantasmas espejo espejos espelho fantome fantomes miroir spiegel specchio aaina aaine आईना 鏡 镜子 거울 幽霊 유령 parchhai parchhaai परछाई
+60 shadow shadows over_and_over again_and_again spirit sombra sombras ombre ombres schatten saaya saaye साया साये 影 影子 그림자 hollow haunts_me
+40 memory memories spirits repeat hear_your_voice remember
+0 shadow_of_a_doubt
+
+[race]
+100 fast_lane fast_car racing race_car racecar speeding full_speed high_speed midnight_train freight_train runaway_train accelerate train_ride race_against need_for_speed breaking_news
+100 velocidad velocidade vitesse 飞驰 加速 スピード 폭주
+80 race train trains speed faster on_the_run marathon sprint rush runaway tren trem zug rapido rapida 火车 列车 列車 電車 기차 달려 달려가 奔跑 走れ bullet_train rail रेल
+60 running runnin run_away chase chasing fast hurry engine motorcycle correr corre corriendo courir rennen bhaag bhaago daud daude भाग 走る 走って 駆け抜け 달리 달리는 速度 속도 runner
+40 run quick headlines wheels lightning tez vite schnell late
+0 training trained train_of_thought run_out running_out run_the_world run_it run_this run_my run_your runs_in human_race run_into ran_out fast_asleep hold_fast
+
+[round]
+100 round_and_round around_and_around spinning_around spin_me spin_me_round spin_around carousel merry_go_round ferris_wheel roundabout running_in_circles going_in_circles in_circles world_go_round world_goes_round what_goes_around goes_around_comes full_circle spinning_round go_round_and
+100 dando_vueltas vueltas carrusel manege karussell giostra carrossel circulos chakkar ghoomar घूमर चक्कर ぐるぐる 回る 回って 旋转 旋轉 转圈 빙글빙글 돌고_돌아
+80 roller_coaster rollercoaster spinning circle circles spin spins dizzy whirlwind tornado revolve revolving loop girar gira gol_gol ghoom ghoome cercle cercles kreis kreise circulo rotate 맴돌아 맴돌고
+60 wheel wheels cycle orbit turning rolling hurricane twister tourne rueda rolling_stone turn_around drehen 회전
+40 round turn turns around roll world
+0 turn_on turn_off turn_up turn_down turn_me_on turns_me_on turn_to turned_to turn_the turn_it turn_out turns_out around_me around_you around_here been_around stick_around hang_around in_turn my_turn your_turn all_around
+
+[bounce]
+100 bounce bouncing elastic wobble jiggle jump_around bounce_that make_it_bounce rubber_band rubber_bands shake_that shake_your twerk twerking stretch stretching stretched shake_it_off shake_it
+100 rebota perreo perrea perrear menealo thumka ठुमका thumke 점프 ジャンプ
+80 jump jumping twist flex drop_it_low get_low salta saltar sacude 摇摆 뛰어 jhatka latka pogo
+60 shake bend squeeze swing pop mueve move_your_body shaking hips cadera jhoom झूम bouge saute 흔들어 跳ね
+40 body dance baila bailar bailando nach naach nachle nachde नाच dale move push hop
+0 hope hopes hoped hoping hopin twisted twisting twists moved pops pop_tart jump_off_a jump_ship shake_my_head shake_the shake_hands bend_the_truth pop_star pop_song
+
+[wall]
+100 wonderwall brick_by_brick brick_wall walls_down another_brick break_the_wall break_down_the_walls wall_between fortress skyscraper skyscrapers wall_of_sound hit_the_wall four_walls these_walls
+100 pared paredes muro muros ladrillo ladrillos mauer mauern mur@fr murs@fr parede muri стена стены deewar deewaar deewarein deewaron दीवार दीवारें दीवारों 壁 墙 牆 벽 벽을
+80 wall walls brick bricks tower towers castle castles concrete barrier barriers castillo castelo torre torres turm chateau 城堡
+60 building buildings empire kingdom prison monument mahal महल 城 塔 pyramid pyramids stadt_aus
+40 build built stone stones mountain mountains rock higher
+0 wall_street off_the_wall castles_in_the_air stone_cold rolling_stones wallflower stoned rock_and_roll rock_n_roll
+
+[soft]
+100 silk silky satin velvet whisper whispers whispering whispered softly lullaby lullabies hush like_a_feather slow_motion as_light_as_a_feather
+100 seda susurro susurra susurros susurrame suavemente terciopelo resham reshmi रेशम doucement murmure soie seide flustern sussurro 囁き 囁いて 丝绸 轻轻 輕輕 속삭여 속삭임 속삭이는 살며시 dheere_dheere haule_haule धीरे_धीरे
+80 gentle gently tender feather feathers suave leise sanft dheere aahista aahiste धीरे そっと 温柔 溫柔 悄悄 조용히 close_your_eyes cierra_los_ojos fade_into fading drifting_off
+60 breathe breathing soft quiet silence mist fog haze blurry blur sleeping dreaming saans saansein saanson साँसें सांसों 呼吸 静か respira neend नींद khwab khwaab khwabon ख्वाब
+40 breath sleep dream dreams clouds cloud smoke angel angels skin touch sapne सपने 夢 梦 꿈 sueno suenos sogno reve reves traum slowly tears
+0 mister dream_on soft_spot american_dream touch_down dream_team smoke_weed smoking_gun
+
+[story]
+100 once_upon_a_time turn_the_page fairy_tale fairytale fairytales storybook read_between_the_lines chapter chapters magazine magazines front_page diary habia_una_vez love_story unwritten next_page story_of_my_life pages_of
+100 pagina paginas kitaab kitaabein kitabein kahaniyan kahaniyaan किताब किताबें 物語 ページ 페이지 童话 童話 동화
+80 page pages book books story stories poem poetry poet novel curtain curtains reveal libro kahani kahaani afsana afsaane dastaan कहानी कहानियाँ अफ़साना shayari livre buch geschichte geschichten libros histoire 故事 책 이야기 library
+60 secret secrets secreto secretos raaz राज़ headline vogue fashion runway unfold historia historias segredo geheimnis 秘密 비밀 tale tales cuento history
+40 letter read write written words cover model wrote photograph picture
+0 paged facebook book_a book_of_love end_of_story cover_me cover_up read_my_mind read_my_lips
+
+[loud]
+100 scream screaming screamed shout shouting yell yelling boom boom_boom explode explosion thunder thunderstruck make_some_noise louder dynamite earthquake roar roaring knockout volcano tnt bang_bang detonate scream_and_shout
+100 grita gritar gritando gritos explota explotar trueno schrei schreien donner tonnerre dhamaka dhamaal धमाका chillao shor_machao шум взрыв 叫べ 叫んで 爆発 爆炸 呐喊 소리쳐 폭발 터뜨려 bumbum
+80 loud bang bomb blast crash smash riot stomp rage grito bomba shor@hi शोर toofan तूफान laut@de bombe knall cri@fr crier@fr crie@fr 雷 터져 불타오르네 bruit@fr warzone turn_up_the attack
+60 noise war fight clap wake_up destroy punch burn_it_down guerra krieg fuego fire turn_up power aag आग ruido explosive 燃え 战争 전쟁 firework fireworks hammer
+40 burn burning loudly break breaking hard strong warrior stronger
+0 fired fire_away hard_to hard_time break_up break_my_heart breaks_my_heart break_your break_my breaking_my crash_into_me warm sound_and_fury strong_enough so_hard
+
+[sing]
+100 sing_along sing_with_me everybody_sing karaoke sing_it_out sing_it_loud canta_conmigo lets_sing sing_together cantemos choir anthem gungunao गुनगुनाओ カラオケ 노래방 sing_it_back singalong
+80 hallelujah sing_it la_la_la na_na_na lalala nanana chorus sing_a_song sing_me sing_this ラララ 啦啦啦 라라라 歌おう 合唱 cantando gaayein गायें
+60 sing singing canta cantar cantare chante chanter singen gaao gaa गाओ गाए गा 歌って 唱 노래 노래해 voices sang humming
+40 voice song songs everybody hum 歌 awaaz आवाज़ voz stimme choeur
+0 sing_the_blues
+
+[sea]
+100 sail sailing sailor sailors ship ships shipwreck anchor underwater submarine pirate pirates zero_gravity adrift boat boats paper_boats sinking_ship seven_seas set_sail titanic
+100 barco barcos marinero navegar navio bateau schiff schiffe segeln kashti naav naiya कश्ती नाव 船 航海 배를_타고 항해 корабль море
+80 ocean oceans sea seas waves drown drowning float floating drift drifting tide tides shore oceano olas ozean wellen samundar samandar समुंदर समंदर lehrein leher लहरें लहर dariya दरिया vagues ondas 大海 海浪 波浪 파도 바다 海 波 gravity
+60 swim swimming river rivers wave water island kinara kinaare किनारा किनारे sagar el_mar al_mar del_mar la_mer o_mar das_meer coast beach playa plage 川
+40 rain flow deep sink blue cry_me fly flying
+0 coaster waved wave_goodbye see_saw ship_it ship_em ship_out ship_off friendship crying_a_river
+
+[eyes]
+80 camera cameras lens photograph photographs photo photos fishbowl zoom polaroid polaroids selfie kodak telescope_eyes foto fotos カメラ 写真 照片 카메라 사진
+60 picture pictures bubble bubbles fish eyes eye ojos ojitos yeux augen occhi olhos aankhein aankhen aankhon ankhiyan nain naina nainon आँखें आंखें आँखों आंखों नैना 瞳 眼睛 眼 눈동자
+40 look looking see watch watching stare staring vision mira mirada nazar nazrein नज़र नज़रें seen
+0 see_you see_ya look_like looks_like looking_for look_out look_at_this looking_like

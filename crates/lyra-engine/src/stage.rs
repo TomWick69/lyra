@@ -278,7 +278,7 @@ pub(crate) fn figures(c: &mut Canvas, t: &Time, at: Vec2, em: f32, ink: Rgb) {
 /// others keep to the middle, a little lower if the clock is in the way.
 pub fn place(clock: Option<ClockFace>, style: usize) -> (f32, (f32, f32)) {
     match clock {
-        Some(face) if STYLES[style].room.up_to_the_top() => (MARGIN + extent(face, true).0.y + 2.0, (0.5, 0.5)),
+        Some(face) if STYLES[style].room.up_to_the_top() => (MARGIN + extent(face, true).0.y + 2.6, (0.5, 0.5)),
         None | Some(ClockFace::Small) => (0.0, (0.5, 0.5)),
         Some(_) => (0.0, (0.5, LOWER)),
     }

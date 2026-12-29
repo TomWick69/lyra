@@ -290,6 +290,28 @@ Check 'the next verse has not that one' ($next -lt 100)
 Check 'but the chorus has it again' ($again -gt 1000)
 Check 'while the style that is set stays' ((Settings).style -eq 'butter')
 Stop-Process -Id $a.Id -Force; Start-Sleep 1
+
+# For a moment the style goes with the words: at 33 seconds somebody walks into spiderwebs, and
+# has walked out of them by 39. A web is drawn all over the screen, and the words in the middle
+# are not.
+Stop-Process -Id $music.Id -Force; Start-Sleep 1
+Change { param($s) $s.within.verses = $false; $s.within.singers = $false; $s.within.pick = 'Fit' }
+function Around($i) {
+  $n = 0
+  foreach ($top in 0.08, 0.7) { for ($y = [int]($h*$top); $y -lt $h*($top+0.22); $y += 6) { for ($x = [int]($w*0.15); $x -lt $w*0.85; $x += 6) {
+    if ($i.GetPixel($x, $y).G -lt 232) { $n++ } } } }
+  return $n
+}
+$music = Play 'Little Thread' 90 24
+$timer.Restart()
+$a = Start-Process $lyra -ArgumentList '--tray' -PassThru
+Until 6000; $before = Around (Shot '9-words-before')
+Until 11500; $web = Around (Shot '9-words-web')
+Until 18000; $after = Around (Shot '9-words-after')
+"darker points around the middle: before the spider $before, with it $web, after it $after"
+Check 'a spider brings its web' ($web -gt 1000)
+Check 'and takes it away again' ($before -lt 100 -and $after -lt 100)
+Stop-Process -Id $a.Id -Force; Start-Sleep 1
 Change { param($s) $s.within.on = $false; $s.light.on = $true }
 
 # A line in each of many scripts, in the typefaces that come with Windows. Whether they

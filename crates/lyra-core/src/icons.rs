@@ -44,14 +44,18 @@ pub fn for_word(word: &str) -> Option<Icon> {
         .trim_matches(|c: char| !c.is_alphanumeric() && (c as u32) < 0x900)
         .replace('’', "'")
         .to_lowercase();
-    if w.is_empty() {
+    inflected(&w, |s| words().get(s).copied())
+}
+
+/// What there is for a word, or for the one that it is a form of: "swimmin'" is "swim".
+pub(crate) fn inflected<T>(word: &str, get: impl Fn(&str) -> Option<T>) -> Option<T> {
+    if word.is_empty() {
         return None;
     }
-    let get = |s: &str| words().get(s).copied();
-    if let Some(i) = get(&w) {
+    if let Some(i) = get(word) {
         return Some(i);
     }
-    let base = w.strip_suffix("'s").unwrap_or(&w);
+    let base = word.strip_suffix("'s").unwrap_or(word);
     if let Some(i) = get(base) {
         return Some(i);
     }

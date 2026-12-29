@@ -1,6 +1,7 @@
 //! Lyra's look: how words are laid out, how they move, and how they reach the GPU.
 
 pub mod canvas;
+pub mod cast;
 pub mod cut;
 pub mod ease;
 pub mod edit;

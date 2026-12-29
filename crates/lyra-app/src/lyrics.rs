@@ -37,6 +37,9 @@ pub struct Found {
     pub score: f64,
     /// The same lines timed by ear, where `lyrics` has word times made apart from them.
     lines: Option<Lyrics>,
+    /// The text without times that came with them. Mostly only that has blank lines between
+    /// its verses.
+    plain: Option<Lyrics>,
 }
 
 #[derive(Clone, Debug)]
@@ -60,9 +63,9 @@ struct Kept {
     /// How long the song was that they were found for.
     #[serde(default)]
     length: f64,
-    /// Whether its verses and singers were looked for as well, of which Lyra 0.3 knew nothing.
+    /// Whether everybody was asked where its verses begin, which Lyra 0.4 did not do.
     #[serde(default)]
-    parts: bool,
+    voted: bool,
 }
 
 /// Asks the lyric sites about a song, with NetEase among them or not. Lyrics that will do
@@ -117,14 +120,15 @@ impl Store {
     }
 
     fn kept(&self, t: &Track) -> Option<Kept> {
-        let k: Kept = serde_json::from_str(&std::fs::read_to_string(self.place(t)).ok()?).ok()?;
-        // Lyra 0.1 took that for lyrics.
-        (!k.lyrics.text().contains(NO_SINGING)).then_some(k)
+        let mut k: Kept = serde_json::from_str(&std::fs::read_to_string(self.place(t)).ok()?).ok()?;
+        // Lyra 0.4 took it for lyrics who plays the drums, and 0.1 that there are none.
+        parse::tidy(&mut k.lyrics.lines);
+        (!k.lyrics.lines.is_empty() && !k.lyrics.text().contains(NO_SINGING)).then_some(k)
     }
 
     fn keep(&self, t: &Track, l: &Lyrics, chosen: bool) {
         let _ = std::fs::create_dir_all(&self.cache);
-        if let Ok(s) = serde_json::to_string(&Kept { lyrics: l.clone(), chosen, length: t.duration, parts: true }) {
+        if let Ok(s) = serde_json::to_string(&Kept { lyrics: l.clone(), chosen, length: t.duration, voted: true }) {
             let _ = std::fs::write(self.place(t), s);
         }
     }
@@ -174,9 +178,9 @@ impl Store {
                 return Outcome::Found(l);
             }
         }
-        let same_cut = |k: &Kept| k.length <= 0.0 || t.duration <= 0.0 || (k.length - t.duration).abs() < 3.0;
+        let same_cut = |k: &Kept| k.chosen || k.length <= 0.0 || t.duration <= 0.0 || (k.length - t.duration).abs() < 3.0;
         let old = match kept {
-            Some(k) if k.chosen || same_cut(&k) && !stale(&k, at) => return Outcome::Found(k.lyrics),
+            Some(k) if same_cut(&k) && !stale(&k, at) => return Outcome::Found(k.lyrics),
             Some(k) => {
                 early(k.lyrics.clone());
                 Some(k)
@@ -194,8 +198,8 @@ impl Store {
         });
         let l = match (found, old) {
             // The words and their times stay, but where its parts begin may be news.
-            (Outcome::Found(new), Some(mut old)) if same_cut(&old) && !better(&new, &old.lyrics) => {
-                versions::learn(&mut old.lyrics, &new);
+            (Outcome::Found(new), Some(mut old)) if picked || same_cut(&old) && !better(&new, &old.lyrics) => {
+                versions::follow(&mut old.lyrics, &new);
                 old.lyrics
             }
             (Outcome::Found(new), _) => new,
@@ -203,7 +207,7 @@ impl Store {
             (Outcome::Offline(_), Some(old)) => return Outcome::Found(old.lyrics),
             (other, _) => return other,
         };
-        self.keep(t, &l, false);
+        self.keep(t, &l, picked);
         Outcome::Found(l)
     }
 
@@ -215,20 +219,31 @@ impl Store {
     /// could be asked.
     pub fn about(&self, t: &Track, wanted: impl Fn() -> bool) -> Option<Facts> {
         let place = self.about_at(t);
-        let kept = std::fs::read_to_string(&place).ok().and_then(|s| serde_json::from_str::<Facts>(&s).ok());
+        let kept = std::fs::read_to_string(&place).ok().and_then(|s| serde_json::from_str::<Known>(&s).ok());
         // A new song may not be known on its first day.
         let lately = || since(&place).and_then(|a| a.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(7 * 86_400));
-        if let Some(f) = kept.filter(|f| *f != Facts::default() || lately()) {
-            return Some(f);
-        }
+        let old = match kept {
+            Some(k) if k.whole && (k.facts != Facts::default() || lately()) => return Some(k.facts),
+            kept => kept.map(|k| k.facts),
+        };
         std::thread::sleep(PAUSE);
-        let facts = self.known.filter(|_| wanted())?(t).ok()?;
+        let Some(Ok(facts)) = self.known.filter(|_| wanted()).map(|ask| ask(t)) else { return old };
         let _ = std::fs::create_dir_all(&self.cache);
-        if let Ok(s) = serde_json::to_string(&facts) {
+        if let Ok(s) = serde_json::to_string(&Known { facts: facts.clone(), whole: true }) {
             let _ = std::fs::write(place, s);
         }
         Some(facts)
     }
+}
+
+/// What is known about a song, as it is on disk.
+#[derive(Serialize, Deserialize)]
+struct Known {
+    #[serde(flatten)]
+    facts: Facts,
+    /// Whether everything was asked that is of use by now. Lyra 0.4 did not ask for the chorus.
+    #[serde(default)]
+    whole: bool,
 }
 
 /// The kinds of file that may hold lyrics.
@@ -237,9 +252,10 @@ const OWN: [&str; 7] = ["lrc", "ttml", "yrc", "txt", "lyricsfile", "yaml", "yml"
 /// Somebody may have timed them since.
 fn stale(k: &Kept, at: Option<SystemTime>) -> bool {
     let days = match k.lyrics.sync {
-        // An older Lyra kept these, and knew fewer places to look.
-        _ if !k.parts => return true,
+        // An older Lyra kept these, and knew less about them.
+        _ if !k.voted => return true,
         Sync::Word => return false,
+        _ if k.chosen => return false,
         Sync::Line => 7,
         Sync::Plain => 1,
     };
@@ -262,21 +278,18 @@ fn agent() -> ureq::Agent {
 }
 
 fn get(a: &ureq::Agent, url: &str, query: &[(&str, &str)]) -> Result<Value, String> {
-    // NetEase answers some questions only to its own pages.
-    let r = a.get(url).header("Referer", url.split_inclusive('/').take(3).collect::<String>());
-    match fetch(query.iter().fold(r, |r, (k, v)| r.query(k, v)))? {
-        Some(mut body) => body.read_json().map_err(|e| e.to_string()),
-        None => Ok(Value::Null),
-    }
+    page(a, url, query)?.map_or(Ok(Value::Null), |text| serde_json::from_str(&text).map_err(|e| e.to_string()))
 }
 
-/// Nothing if there is no such page.
-fn fetch(r: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Result<Option<ureq::Body>, String> {
-    let r = r.call().map_err(|e| e.to_string())?;
+/// What is on a page. Nothing if there is none.
+fn page(a: &ureq::Agent, url: &str, query: &[(&str, &str)]) -> Result<Option<String>, String> {
+    // NetEase answers some questions only to its own pages.
+    let r = a.get(url).header("Referer", url.split_inclusive('/').take(3).collect::<String>());
+    let mut r = query.iter().fold(r, |r, (k, v)| r.query(k, v)).call().map_err(|e| e.to_string())?;
     match r.status().as_u16() {
         404 => Ok(None),
         status if status >= 400 => Err(format!("status {status}")),
-        _ => Ok(Some(r.into_body())),
+        _ => r.body_mut().read_to_string().map(Some).map_err(|e| e.to_string()),
     }
 }
 
@@ -365,7 +378,9 @@ fn settle(mut all: Vec<Found>, t: &Track) -> Option<Lyrics> {
     if let Some(other) = votes.iter().find(|v| best.lyrics.source != LRCLIB && versions::apart(&l, v).is_some()) {
         versions::mend(&mut l, other);
     }
-    // And where its parts begin, or who sings them, may be written down only elsewhere.
+    // Where its parts begin, everybody has a say in. What they are called, or who sings them, may
+    // be written down only once.
+    versions::agree(&mut l, all.iter().map(|o| o.plain.as_ref().unwrap_or(&o.lyrics)));
     all.iter().for_each(|o| versions::learn(&mut l, &o.lyrics));
     Some(l)
 }
@@ -488,11 +503,10 @@ fn lrclib_entry(t: &Track, e: &Value) -> Option<Found> {
         (None, Some(l)) => (l, None),
         _ => (plain.clone()?, None),
     };
-    // Mostly only the text without times has blank lines between its verses.
     if let Some(p) = &plain {
         [Some(&mut lyrics), lines.as_mut()].into_iter().flatten().for_each(|l| versions::learn(l, p));
     }
-    Some(Found { score: matcher::score(t, &track), track, lyrics, lines })
+    Some(Found { score: matcher::score(t, &track), track, lyrics, lines, plain })
 }
 
 /// A song NetEase has: how well it fits, its number there, and what it is called.
@@ -553,7 +567,7 @@ fn netease(t: &Track) -> Result<(Vec<Found>, bool), String> {
                 Ok(v) => {
                     if let Some(lyrics) = netease_lyrics(&v) {
                         let done = lyrics.sync == Sync::Word;
-                        out.push(Found { track: track.clone(), lyrics, score: *score, lines: None });
+                        out.push(Found { track: track.clone(), lyrics, score: *score, lines: None, plain: None });
                         if done {
                             break;
                         }
@@ -574,21 +588,67 @@ fn netease(t: &Track) -> Result<(Vec<Found>, bool), String> {
 fn amll((score, id, track): &Hit) -> Option<Found> {
     let quick = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).user_agent(AGENT).http_status_as_error(false).build();
     let url = format!("https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/ncm-lyrics/{id}.ttml");
-    let text = fetch(ureq::Agent::from(quick).get(url)).ok()??.read_to_string().ok()?;
+    let text = page(&quick.into(), &url, &[]).ok()??;
     let lyrics = parse::parse_any(&text, AMLL).filter(|l| l.sync == Sync::Word && timing::singable(l))?;
-    Some(Found { track: track.clone(), lyrics, score: *score, lines: None })
+    Some(Found { track: track.clone(), lyrics, score: *score, lines: None, plain: None })
 }
 
-/// What NetEase says about a song.
+/// What is known about a song: what NetEase says, and what Apple calls it where that is nothing.
 fn about(t: &Track) -> Result<Facts, String> {
-    let a = agent();
-    for (_, id, _) in hits(t)?.iter().take(2) {
-        let facts = netease_facts(&ask(&a, "https://music.163.com/api/song/play/about/block/page", &[("songId", id)])?);
-        if facts != Facts::default() {
-            return Ok(facts);
+    let net = netease_about(t);
+    let mut facts = net.clone().unwrap_or_default();
+    if facts.genres.is_empty() {
+        match apple_genre(t) {
+            Ok(genre) => facts.genres.extend(genre),
+            // Nobody could be asked.
+            Err(e) if net.is_err() => return Err(e),
+            Err(_) => {}
         }
     }
-    Ok(Facts::default())
+    Ok(facts)
+}
+
+fn netease_about(t: &Track) -> Result<Facts, String> {
+    let a = agent();
+    let songs = hits(t)?;
+    let mut facts = Facts::default();
+    for (_, id, _) in songs.iter().take(2) {
+        facts = netease_facts(&ask(&a, "https://music.163.com/api/song/play/about/block/page", &[("songId", id)])?);
+        if facts != Facts::default() {
+            break;
+        }
+    }
+    // When the chorus comes says something only of the same recording.
+    let same = songs.iter().filter(|s| t.duration > 0.0 && (s.2.duration - t.duration).abs() < 2.5);
+    facts.chorus = same.take(2).find_map(|(_, id, _)| {
+        netease_chorus(&ask(&a, "https://music.163.com/api/song/chorus", &[("ids", &format!("[{id}]"))]).ok()?)
+    });
+    Ok(facts)
+}
+
+/// When the chorus begins and ends.
+fn netease_chorus(v: &Value) -> Option<(f64, f64)> {
+    let at = |k: &str| v["chorus"][0][k].as_f64().map(|ms| ms / 1000.0);
+    let (from, to) = (at("startTime")?, at("endTime")?);
+    // Exactly half a minute is what a program guessed.
+    (to > from && (to - from - 30.0).abs() > 0.01).then_some((from, to))
+}
+
+/// The genre a song has at Apple Music.
+fn apple_genre(t: &Track) -> Result<Option<String>, String> {
+    let term = format!("{} {}", matcher::clean_title(&t.title), matcher::main_artist(&t.artist));
+    let list = get(&agent(), "https://itunes.apple.com/search", &[("term", term.trim()), ("media", "music"), ("entity", "song"), ("limit", "10")])?;
+    Ok(apple_read(t, &list))
+}
+
+fn apple_read(t: &Track, list: &Value) -> Option<String> {
+    let song = |e: &Value| {
+        let s = |k: &str| e[k].as_str().unwrap_or("").to_string();
+        Track { title: s("trackName"), artist: s("artistName"), album: s("collectionName"), duration: e["trackTimeMillis"].as_f64().unwrap_or(0.0) / 1000.0 }
+    };
+    let all = list["results"].as_array()?.iter().map(|e| (matcher::score(t, &song(e)), e)).filter(|e| e.0 >= ACCEPT);
+    let genre = all.max_by(|a, b| a.0.total_cmp(&b.0))?.1["primaryGenreName"].as_str()?;
+    Some(genre.to_string())
 }
 
 /// They are on the page about a song, among much else.
@@ -648,7 +708,7 @@ mod tests {
 
     fn found(source: &str, sync: Sync, late: f64, duration: f64) -> Found {
         let track = Track { duration, ..want() };
-        Found { score: matcher::score(&want(), &track), track, lyrics: lyrics(source, sync, late), lines: None }
+        Found { score: matcher::score(&want(), &track), track, lyrics: lyrics(source, sync, late), lines: None, plain: None }
     }
 
     #[test]
@@ -834,12 +894,18 @@ mod tests {
             Outcome::Found(l)
         }
         let (s, dir) = store("parts", Some(site));
-        let old = serde_json::json!({"lines": lyrics("x", Sync::Word, 0.0).lines, "sync": "Word", "source": "x", "length": 200.0});
-        std::fs::write(s.place(&want()), old.to_string()).unwrap();
-        for _ in 0..2 {
-            let Outcome::Found(l) = s.find(&want(), true, |l| assert!(!l.voices()), || true) else { panic!() };
-            assert_eq!(l.lines[0].start, 10.0, "its times stay");
-            assert!(l.lines[4].opens.is_some() && l.lines[4].singer == 1 && l.lines[3].singer == 0);
+        // Whether the listener has picked them or not, and that once.
+        for chosen in [false, true] {
+            let old = serde_json::json!({"lines": lyrics("x", Sync::Word, 0.0).lines, "sync": "Word", "source": "x", "length": 200.0, "chosen": chosen, "parts": true});
+            std::fs::write(s.place(&want()), old.to_string()).unwrap();
+            for asked in [1, 0] {
+                let early = std::cell::Cell::new(0);
+                let Outcome::Found(l) = s.find(&want(), true, |l| early.set(early.get() + 1 + l.voices() as u8), || true) else { panic!() };
+                assert_eq!(early.get(), asked);
+                assert_eq!(l.lines[0].start, 10.0, "its times stay");
+                assert!(l.lines[4].opens.is_some() && l.lines[4].singer == 1 && l.lines[3].singer == 0);
+            }
+            assert_eq!(s.kept(&want()).unwrap().chosen, chosen);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -862,6 +928,13 @@ mod tests {
                 _ => Ok(Facts { bpm: Some(120.0), ..Default::default() }),
             }
         }
+        let chorus = |from: f64, to: f64| netease_chorus(&serde_json::json!({"chorus": [{"id": 1, "startTime": from, "endTime": to}], "code": 200}));
+        assert_eq!(chorus(47600.0, 71200.0), Some((47.6, 71.2)));
+        assert_eq!((chorus(47600.0, 77600.0), netease_chorus(&serde_json::json!({"code": 200}))), (None, None), "half a minute sharp is only a guess");
+        let song = |artist: &str, ms: f64, genre: &str| serde_json::json!({"trackName": "Paper Boats", "artistName": artist, "trackTimeMillis": ms, "primaryGenreName": genre});
+        let list = serde_json::json!({"results": [song("Somebody Else", 200_000.0, "Metal"), song("The Harbour", 311_000.0, "Live"), song("The Harbour", 200_400.0, "K-Pop")]});
+        assert_eq!(apple_read(&want(), &list).as_deref(), Some("K-Pop"));
+        assert_eq!((apple_read(&want(), &serde_json::json!({"results": []})), apple_read(&want(), &Value::Null)), (None, None));
         let (mut s, dir) = store("facts", None);
         assert_eq!(s.about(&want(), || true), None);
         s.known = Some(known);
@@ -870,6 +943,12 @@ mod tests {
         assert_eq!(s.about(&Track { artist: "Offline".into(), ..want() }, || true), None);
         s.known = None;
         assert_eq!(s.about(&want(), || true).unwrap().bpm, Some(120.0), "from the disk");
+        // What an older Lyra kept is asked about once more, and will do if nobody answers.
+        std::fs::write(s.about_at(&want()), r#"{"genres":["Rock"],"moods":[],"bpm":90.0}"#).unwrap();
+        assert_eq!(s.about(&want(), || true).unwrap().bpm, Some(90.0));
+        s.known = Some(known);
+        assert_eq!(s.about(&want(), || true).unwrap().bpm, Some(120.0));
+        s.known = None;
         s.forget(&want());
         assert_eq!(s.about(&want(), || true), None);
         std::fs::remove_dir_all(&dir).unwrap();

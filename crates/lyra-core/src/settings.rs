@@ -91,6 +91,8 @@ pub struct Within {
     pub verses: bool,
     /// Whenever another voice takes over.
     pub singers: bool,
+    /// For a moment when the words call for one: a spider for its web.
+    pub words: bool,
     pub pick: Pick,
     /// How far the camera goes from one to the next: 0 is little more than a fade.
     pub moves: f32,
@@ -98,7 +100,7 @@ pub struct Within {
 
 impl Default for Within {
     fn default() -> Self {
-        Within { on: true, verses: true, singers: true, pick: Pick::Fit, moves: 0.7 }
+        Within { on: true, verses: true, singers: true, words: true, pick: Pick::Fit, moves: 0.7 }
     }
 }
 

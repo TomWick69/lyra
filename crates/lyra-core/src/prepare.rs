@@ -28,6 +28,8 @@ pub struct SongLine {
     pub singer: u8,
     /// The part of the song that begins here, where the source says so.
     pub opens: Option<Section>,
+    /// How many of those who wrote it down say so, from 0 to 1, if they were asked.
+    pub agreed: f32,
 }
 
 /// What one screenful of a phrase style shows.
@@ -52,6 +54,7 @@ impl Phrase {
 pub struct Song {
     pub title: String,
     pub artist: String,
+    pub album: String,
     pub words: Vec<SongWord>,
     pub lines: Vec<SongLine>,
     pub phrases: Vec<Phrase>,
@@ -88,9 +91,27 @@ impl Song {
     pub fn new(track: &Track, lyrics: &Lyrics) -> Song {
         let mut words: Vec<SongWord> = Vec::new();
         let mut lines = Vec::new();
+        // Some files begin with "Artist - Title", or say "Artist:" where one takes over. Nobody
+        // sings that.
+        let named = [&track.artist, &track.title, &track.artist].map(|n| normalize(n));
+        let named = [named[..2].join(" "), named[1..].join(" ")];
+        let artists: Vec<String> = track.artist.split([',', '&', '/', ';']).map(normalize).filter(|a| !a.is_empty()).collect();
+        let heads = |l: &Line| {
+            let text = l.text();
+            let plain = normalize(&text);
+            !track.artist.is_empty() && named.contains(&plain) || text.trim_end().ends_with([':', '：']) && artists.contains(&plain)
+        };
         let mut sung: Vec<&Line> = lyrics.lines.iter().filter(|l| !l.words.is_empty()).collect();
         sung.sort_by(|a, b| a.start.total_cmp(&b.start));
+        // What such a line opens is opened by the next.
+        let mut left = (None, 0.0f32);
         for l in sung {
+            if heads(l) {
+                left = (l.opens.or(left.0), l.agreed.max(left.1));
+                continue;
+            }
+            let (opens, agreed) = (l.opens.or(left.0), l.agreed.max(left.1));
+            left = (None, 0.0);
             let from = words.len();
             let mut start = l.start;
             for w in &l.words {
@@ -107,7 +128,7 @@ impl Song {
             }
             // Lyrics kept by an older Lyra know the second voice, but not whose it is.
             let singer = if l.other_voice { l.singer.max(1) } else { l.singer };
-            lines.push(SongLine { start: l.start, end: l.end, words: from..words.len(), other_voice: l.other_voice, singer, opens: l.opens });
+            lines.push(SongLine { start: l.start, end: l.end, words: from..words.len(), other_voice: l.other_voice, singer, opens, agreed });
         }
         // The styles count on every word starting after the one before. Where one line runs
         // into the next, its last words come early to make way, and words that share a time
@@ -132,7 +153,7 @@ impl Song {
             }
         }
         let rtl = words.iter().filter(|w| w.text.contains(crate::timing::is_rtl)).count() * 2 > words.len();
-        Song { title: track.title.clone(), artist: track.artist.clone(), words, lines, phrases, rtl, ..Default::default() }
+        Song { title: track.title.clone(), artist: track.artist.clone(), album: track.album.clone(), words, lines, phrases, rtl, ..Default::default() }
     }
 
     /// Some of its lines, as if nothing else were sung.
@@ -148,6 +169,7 @@ impl Song {
         Song {
             title: self.title.clone(),
             artist: self.artist.clone(),
+            album: self.album.clone(),
             words: self.words[words.clone()].iter().map(|w| SongWord { line: w.line - lines.start, ..w.clone() }).collect(),
             lines: self.lines[lines.clone()].iter().map(|l| SongLine { words: back(&l.words), ..l.clone() }).collect(),
             phrases,
@@ -157,6 +179,23 @@ impl Song {
             whole: self.finale(),
             luck: self.luck + lines.start * 97,
         }
+    }
+
+    /// Whether it is the same as another as far as a time. What is known about its parts does
+    /// not count, since nobody can see that.
+    pub fn same_until(&self, other: &Song, t: f64) -> bool {
+        let words = |s: &'_ Song| s.words.partition_point(|w| w.start <= t);
+        let phrases = |s: &'_ Song| s.phrases.partition_point(|p| p.start <= t);
+        let lines = |s: &'_ Song| s.lines.partition_point(|l| l.start <= t);
+        let line = |(a, b): (&SongLine, &SongLine)| (a.start, a.end, a.singer, a.other_voice, a.words.start) == (b.start, b.end, b.singer, b.other_voice, b.words.start);
+        let near = |s: &Song| s.after.filter(|a| *a <= t);
+        let (n, m) = (lines(self), lines(other));
+        n == m
+            && (&self.title, &self.artist, self.rtl, self.before, self.luck) == (&other.title, &other.artist, other.rtl, other.before, other.luck)
+            && near(self) == near(other)
+            && self.words[..words(self)] == other.words[..words(other)]
+            && self.phrases[..phrases(self)] == other.phrases[..phrases(other)]
+            && self.lines[..n].iter().zip(&other.lines[..m]).all(line)
     }
 
     pub fn line_words(&self, line: usize) -> &[SongWord] {
@@ -339,6 +378,29 @@ mod tests {
         assert!(song("[00:01.00]يا قمر الليل baby\n[00:04.00]قلبي معك", "x").rtl);
         assert!(!song("[00:01.00]hold on habibi يا\n[00:04.00]until the morning", "x").rtl);
         assert!(!song("[00:01.00]दिन बीते सारा", "x").rtl);
+    }
+
+    #[test]
+    fn names_are_not_sung() {
+        let l = crate::parse::parse_lrc("[00:01.00]Mo & Ann - Paper Boats\n[00:03.00]we float\n[00:06.00]\n[00:08.00]Ann:\n[00:09.00]he told me:\n[00:12.00]float on", "t").unwrap();
+        let s = Song::new(&Track { title: "Paper Boats".into(), artist: "Mo & Ann".into(), ..Default::default() }, &l);
+        assert_eq!((0..s.lines.len()).map(|i| s.line_text(i)).collect::<Vec<_>>(), ["we float", "he told me:", "float on"]);
+        assert_eq!(s.lines.iter().map(|l| l.opens.is_some()).collect::<Vec<_>>(), [false, true, false]);
+    }
+
+    #[test]
+    fn it_looks_the_same_until_something_differs() {
+        let sing = |text: &str| Song::new(&Track::default(), &crate::parse::parse_lrc(text, "t").unwrap());
+        let a = sing("[00:01.00]paper boats\n[00:05.00]on the river\n[00:09.00]float on");
+        let mut b = a.clone();
+        b.lines[1].opens = Some(Section::Chorus);
+        b.lines[2].agreed = 1.0;
+        assert!(a != b && a.same_until(&b, 100.0));
+        let c = sing("[00:01.00]paper boats\n[00:05.00]on the river\n[00:09.00]let them go");
+        assert!(a.same_until(&c, 4.0) && a.same_until(&c, 8.9) && !a.same_until(&c, 9.5));
+        // A part that ends sooner is the same until its end is near.
+        assert!(a.slice(0..3).same_until(&a.slice(0..2), 4.0) && !a.slice(0..3).same_until(&a.slice(0..2), 9.0));
+        assert!(!a.slice(0..2).same_until(&a.slice(1..2), 0.0));
     }
 
     #[test]

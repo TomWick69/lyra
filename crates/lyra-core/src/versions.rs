@@ -78,10 +78,13 @@ pub fn mend(l: &mut Lyrics, by: &Lyrics) {
     }
 }
 
-/// Learns from another version of the same words where the parts of the song begin and who
+fn named(l: &Lyrics) -> bool {
+    l.lines.iter().any(|l| l.opens.is_some_and(|o| o != Section::Any))
+}
+
+/// Learns from another version of the same words what the parts of the song are called and who
 /// sings which line, as far as this one does not say so itself. Words and times stay.
 pub fn learn(l: &mut Lyrics, from: &Lyrics) {
-    let named = |l: &Lyrics| l.lines.iter().any(|l| l.opens.is_some_and(|o| o != Section::Any));
     let marked = |l: &Lyrics| l.lines.iter().skip(1).any(|l| l.opens.is_some());
     let parts = !marked(l) && marked(from) || !named(l) && named(from);
     let voices = !l.voices() && from.voices();
@@ -94,15 +97,11 @@ pub fn learn(l: &mut Lyrics, from: &Lyrics) {
         return;
     }
     if parts {
-        for (n, line) in from.lines.iter().enumerate().filter(|l| l.1.opens.is_some()) {
-            // One of its first words, and where that is over here.
-            let near = pairs.iter().skip_while(|p| b[p.1].line < n).take_while(|p| b[p.1].line == n);
-            let Some((i, j)) = near.copied().find(|p| b[p.1].word < 3) else { continue };
-            // It may be the end of a longer line here, and what begins is the next one.
-            let late = a[i].word > b[j].word + 2 && a[i].word * 2 > l.lines[a[i].line].words.len();
-            if let Some(here) = l.lines.get_mut(a[i].line + late as usize) {
-                here.opens = line.opens;
-            }
+        for (line, n) in places(l, from, &a, &b, &pairs) {
+            // Where the others agree on the line before or after it, they know better.
+            let agreed = |i: &usize| l.lines.get(*i).is_some_and(|l| l.agreed > 0.5);
+            let line = [line, line + 1, line.wrapping_sub(1)].into_iter().find(agreed).unwrap_or(line);
+            l.lines[line].opens = from.lines[n].opens;
         }
     }
     if voices {
@@ -116,6 +115,101 @@ pub fn learn(l: &mut Lyrics, from: &Lyrics) {
             (line.singer, line.other_voice) = last;
         }
     }
+}
+
+/// Learns from others who wrote the same words down where the parts of the song begin. They do not
+/// all agree, so every line gets to know how many of them have a part begin with it.
+pub fn agree<'a>(l: &mut Lyrics, others: impl IntoIterator<Item = &'a Lyrics>) {
+    let a = spell(l);
+    let mut seen: Vec<Vec<(String, bool)>> = Vec::new();
+    let mut all: Vec<Vec<usize>> = Vec::new();
+    for o in others {
+        // Whoever copied it from another has nothing of their own to say.
+        let text: Vec<_> = o.lines.iter().map(|l| (l.text(), l.opens.is_some())).collect();
+        if seen.contains(&text) {
+            continue;
+        }
+        seen.push(text);
+        let b = spell(o);
+        let pairs = shared(&a, &b);
+        if pairs.len() * 2 >= a.len().min(b.len()) {
+            let lines: Vec<usize> = places(l, o, &a, &b, &pairs).into_iter().map(|p| p.0).filter(|i| *i > 0).collect();
+            if sound(&lines, l.lines.len()) && !all.contains(&lines) {
+                all.push(lines);
+            }
+        }
+    }
+    if all.is_empty() {
+        return;
+    }
+    let any = |o: Option<Section>| o.is_none_or(|o| o == Section::Any);
+    for (i, line) in l.lines.iter_mut().enumerate() {
+        line.agreed = all.iter().filter(|m| m.contains(&i)).count() as f32 / all.len() as f32;
+        if any(line.opens) {
+            line.opens = (line.agreed >= 0.5).then_some(Section::Any);
+        }
+    }
+    // A name that nobody else has a part begin at belongs to the line beside it where they all do.
+    for i in 1..l.lines.len() {
+        let there = |j: &usize| l.lines.get(*j).is_some_and(|l| l.agreed > 0.9 && any(l.opens));
+        if let Some(j) = [i - 1, i + 1].into_iter().find(there).filter(|_| !any(l.lines[i].opens) && l.lines[i].agreed < 0.1) {
+            l.lines[j].opens = l.lines[i].opens.take();
+        }
+    }
+}
+
+/// Takes over from another version, of which more is known, where the parts begin and who sings.
+pub fn follow(l: &mut Lyrics, from: &Lyrics) {
+    let (a, b) = (spell(l), spell(from));
+    let pairs = shared(&a, &b);
+    if pairs.len() * 2 >= a.len().min(b.len()) {
+        let places = places(l, from, &a, &b, &pairs);
+        if places.len() > 1 {
+            let own = named(l);
+            l.lines.iter_mut().filter(|l| !own || l.opens == Some(Section::Any)).for_each(|l| l.opens = None);
+            for (line, n) in places {
+                let line = &mut l.lines[line];
+                line.agreed = from.lines[n].agreed;
+                line.opens = line.opens.or(from.lines[n].opens);
+            }
+        }
+    }
+    learn(l, from);
+}
+
+/// Whether these can be the first lines of the parts of a song of so many lines. Some texts have
+/// hardly a blank line in them, and some one after every line.
+pub fn sound(marks: &[usize], lines: usize) -> bool {
+    let ends = || marks.iter().copied().chain([lines]);
+    let short = std::iter::once(0).chain(marks.iter().copied()).zip(ends()).filter(|(a, b)| b - a < 2).count();
+    let long = lines as f32 / (marks.len() + 1) as f32;
+    marks.len() > 1 && (1.8..=14.0).contains(&long) && short * 2 <= marks.len()
+}
+
+/// The lines with which a part begins in another version: each as a line of this one, and there.
+fn places(l: &Lyrics, from: &Lyrics, a: &[Spelled], b: &[Spelled], pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for n in (0..from.lines.len()).filter(|n| from.lines[*n].opens.is_some()) {
+        // The first of its lines that is also here.
+        let end = (n + 1..from.lines.len()).find(|k| from.lines[*k].opens.is_some()).unwrap_or(from.lines.len());
+        let at = |k: usize| {
+            // Its first words, most of which stand in the same line here. One alone may only look like it.
+            let first = pairs.iter().skip_while(|p| b[p.1].line < k).take_while(|p| b[p.1].line == k && b[p.1].word < 5);
+            let first: Vec<(&Spelled, &Spelled)> = first.map(|p| (&a[p.0], &b[p.1])).collect();
+            let count = |line: usize| first.iter().filter(|f| f.0.line == line).count();
+            let here = first.iter().map(|f| f.0.line).max_by_key(|l| (count(*l), std::cmp::Reverse(*l)))?;
+            let (was, word) = first.iter().find(|f| f.0.line == here)?;
+            // It may be the end of a longer line here, and what begins is the next one.
+            let late = was.word > word.word + 2 && was.word * 2 > l.lines[here].words.len();
+            Some(here + late as usize).filter(|h| *h < l.lines.len())
+        };
+        let Some(here) = (n..end).find_map(at) else { continue };
+        // Not before the part that came before it.
+        if out.last().is_none_or(|o| o.0 < here) {
+            out.push((here, n));
+        }
+    }
+    out
 }
 
 /// How many of these, two at least, spell the word together.
@@ -293,6 +387,50 @@ mod tests {
         let was = song.clone();
         learn(&mut song, &b);
         assert_eq!(song, was);
+    }
+
+    #[test]
+    fn most_decide_where_a_part_begins() {
+        // The text of the verse with a blank line, or a heading, before each of these lines.
+        let version = |marks: &[(usize, &str)]| {
+            let mut text = String::new();
+            for (i, (_, line)) in VERSE.iter().enumerate() {
+                marks.iter().filter(|m| m.0 == i).for_each(|m| text += &format!("{}\n", m.1));
+                text += &format!("{line}\n");
+            }
+            crate::parse::from_plain(&text, 60.0, "").unwrap()
+        };
+        let opens = |l: &Lyrics| l.lines.iter().map(|l| l.opens).collect::<Vec<_>>();
+        let blanks = |marks: &[usize]| version(&marks.iter().map(|m| (*m, "")).collect::<Vec<_>>());
+        let mut a = lines(&VERSE);
+        // Two say so, one not, and one has only copied. A text with one blank, or with one after
+        // every line, says nothing.
+        let others = [blanks(&[3, 6]), blanks(&[3, 5]), blanks(&[3, 6]), blanks(&[2, 6]), blanks(&[4]), blanks(&[1, 2, 3, 4, 5, 6, 7])];
+        agree(&mut a, &others);
+        let any = Some(Section::Any);
+        assert_eq!(opens(&a), [None, None, None, any, None, None, any, None]);
+        assert_eq!(a.lines.iter().map(|l| (l.agreed * 3.0).round() as i32).collect::<Vec<_>>(), [0, 0, 1, 2, 0, 1, 2, 0]);
+        // What a part is called may be a line off.
+        let mut b = lines(&VERSE);
+        b.lines[4].opens = Some(Section::Verse);
+        agree(&mut b, &others[..1]);
+        assert_eq!(opens(&b), [None, None, None, Some(Section::Verse), None, None, any, None]);
+        learn(&mut a, &version(&[(2, "[Verse 1]"), (6, "[Chorus: Bo]")]));
+        assert_eq!(opens(&a), [None, None, None, Some(Section::Verse), None, None, Some(Section::Chorus), None]);
+        // An older one follows what is known by now. Its own names it keeps.
+        let mut old = lines(&VERSE);
+        old.lines[1].opens = any;
+        let mut own = old.clone();
+        own.lines[6].opens = Some(Section::Bridge);
+        follow(&mut old, &a);
+        follow(&mut own, &a);
+        assert_eq!((opens(&old), old.lines[6].agreed), (opens(&a), a.lines[6].agreed));
+        assert_eq!((own.lines[1].opens, own.lines[3].opens, own.lines[6].opens), (None, Some(Section::Verse), Some(Section::Bridge)));
+        let song = lines(&[(1.0, "another song"), (2.0, "with other words in it"), (3.0, "about something else")]);
+        let mut same = a.clone();
+        agree(&mut same, [&song]);
+        follow(&mut same, &song);
+        assert_eq!(same, a);
     }
 
     #[test]
