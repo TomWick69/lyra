@@ -187,8 +187,7 @@ pub fn solo(f: &Frame, c: &mut Canvas) {
         let sw = &song.words[i];
         let own = |k: usize| hash(i, 79 + k);
         let x = f.since(sw.start - 0.05);
-        let text = sw.text.trim_matches(|c: char| ",.;:\"()،؛，。、；：…「」『』（）《》".contains(c));
-        let shaped = c.text.shape(f.font, if text.is_empty() { &sw.text } else { text });
+        let shaped = c.text.shape(f.font, bare(&sw.text));
         let em = (f.size.x * 0.7 / shaped.width.max(0.3)).min(f.em * 3.6);
         // Pushed out by the next word, or fading when nothing follows.
         let gone = smooth(f.since(sw.end + 1.1) / 0.3);

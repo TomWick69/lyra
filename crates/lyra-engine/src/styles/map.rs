@@ -507,8 +507,10 @@ pub fn map(f: &Frame, c: &mut Canvas) {
         c.dot(me, block * 0.145 * bounce, WHITE.a(1.0));
         c.dot(me, block * 0.1 * bounce, f.theme.light_b.a(1.0));
     });
-    signs(f, c, &feet, here as f32 + if here < next { walked(next) } else { 0.0 });
-    card(f, c, |k| {
+    let sheet = Sheet::new(f, c);
+    signs(f, c, &feet, here as f32 + if here < next { walked(next) } else { 0.0 }, sheet.as_ref());
+    let Some(sheet) = sheet else { return };
+    directions(f, c, &sheet, |k| {
         // How sharply the way turns at a corner: -1 left, 1 right.
         let (a, b) = (route.heading(k), route.heading(k + 1));
         if k == 0 || k >= words.len() { 0.0 } else { a.perp_dot(b).atan2(a.dot(b)) / FRAC_PI_2 }
@@ -526,7 +528,7 @@ struct Foot {
 
 /// Signs stand up from the corners, facing you, with the newest in front. `count` is how many
 /// corners have gone by, with a part of the next.
-fn signs(f: &Frame, c: &mut Canvas, feet: &[Foot], count: f32) {
+fn signs(f: &Frame, c: &mut Canvas, feet: &[Foot], count: f32, sheet: Option<&Sheet>) {
     struct Sign {
         word: usize,
         foot: Vec2,
@@ -552,6 +554,13 @@ fn signs(f: &Frame, c: &mut Canvas, feet: &[Foot], count: f32) {
         let post = em * (lerp(0.7, 1.9, smooth(climb * 0.9 + 0.5)) + 0.5 * own(2));
         let foot = vec2(p[0], p[1]);
         let mut mid = foot + vec2((own(3) - 0.5) * half.x * 0.5, -(post + half.y) * rise);
+        // Beneath the directions there is only so much room: a shorter post will do.
+        let (under, roof) = sheet.map_or((0.0, f32::MIN), |s| {
+            let apart = (s.mid.x - mid.x).abs() - s.half.x - half.x;
+            (smooth(0.5 - apart / em) * smooth(s.there), s.mid.y + s.half.y + half.y + em * 0.24)
+        });
+        let lowest = foot.y - half.y - em * 0.2;
+        mid.y += (roof.min(lowest) - mid.y).max(0.0) * under;
         let born = f.since(w.start - EARLY);
         let mut alpha = smooth(near * 2.5) * (1.0 - smooth((old - 4.2) / 2.2)) * smooth(born / 0.08);
         // If they would still meet, the older one makes room: it stretches to look over the top,
@@ -568,8 +577,8 @@ fn signs(f: &Frame, c: &mut Canvas, feet: &[Foot], count: f32) {
             let over = clear - em * 0.18 - (mid.y - s.mid.y).abs();
             alpha *= 1.0 - smooth(over / (em * 0.8)) * beside * there;
         }
-        // Not behind the directions.
-        alpha *= smooth((mid.y - f.center.y) / f.em + 2.9);
+        // Where there is no room at all it goes, rather than stand behind them.
+        alpha *= 1.0 - smooth((roof - em * 0.2 - mid.y) / (em * 0.7)) * under;
         all.push(Sign { word: i, foot, em, mid, half, rise, old, alpha });
     }
     for s in all.iter().rev().filter(|s| s.alpha > 0.004) {
@@ -616,41 +625,64 @@ fn signs(f: &Frame, c: &mut Canvas, feet: &[Foot], count: f32) {
     }
 }
 
+/// The sheet the directions stand on.
+struct Sheet<'a> {
+    feed: Feed<'a>,
+    now: usize,
+    /// How far it has come in.
+    there: f32,
+    /// Of what it said before, and of what it says now.
+    sizes: [Vec2; 2],
+    mid: Vec2,
+    half: Vec2,
+    em: f32,
+    small: f32,
+    height: f32,
+}
+
+impl<'a> Sheet<'a> {
+    fn new(f: &Frame<'a>, c: &mut Canvas) -> Option<Self> {
+        let song = f.song;
+        let em = f.em * 0.46;
+        let (small, height) = (em * 0.72, em * 1.32);
+        let feed = Feed::new(song);
+        let now = feed.last(f.t)?;
+        let there = spring(f.since(feed.start(0)), 150.0, 17.0);
+        if there <= 0.0 {
+            return None;
+        }
+        let size = |c: &mut Canvas, k: usize| match feed.line(k) {
+            Some(l) => {
+                let w = wrap(f, c, l, em, f.em * 6.6);
+                vec2(w.width * 0.5, w.rows.len() as f32 * height * 0.5)
+            }
+            None => {
+                let wide = (c.measure(f.font, &song.title) * em).max(c.measure(f.font, &song.artist) * small);
+                vec2(wide.min(f.em * 7.0) * 0.5, height * if song.artist.is_empty() { 0.5 } else { 0.95 })
+            }
+        };
+        let sizes = [now.saturating_sub(1), now].map(|k| size(c, k));
+        // It makes room before the new line is there, and shrinks once the old one is gone.
+        let since = f.since(feed.start(now));
+        let to = |a: f32, b: f32| lerp(a, b, if b > a { spring(since, 300.0, 32.0) } else { spring(since - 0.1, 230.0, 26.0) });
+        let inner = vec2(to(sizes[0].x, sizes[1].x), to(sizes[0].y, sizes[1].y));
+        // Hung from its top edge, so that it only ever grows downwards.
+        let half = inner + vec2(em * 1.75, em * 0.58);
+        let top = f.center.y - f.em * 3.75 - (1.0 - there) * em * 2.0;
+        Some(Sheet { feed, now, there, sizes, mid: vec2(f.center.x, top + half.y), half, em, small, height })
+    }
+}
+
 /// Directions: the whole line, and which way to turn next. Until the first line, the name of
 /// where it is going.
-fn card(f: &Frame, c: &mut Canvas, turn: impl Fn(usize) -> f32, turned: impl Fn(usize) -> f32, corner: usize) {
+fn directions(f: &Frame, c: &mut Canvas, sheet: &Sheet, turn: impl Fn(usize) -> f32, turned: impl Fn(usize) -> f32, corner: usize) {
     let song = f.song;
-    let em = f.em * 0.46;
-    let height = em * 1.32;
-    let feed = Feed::new(song);
-    let Some(now) = feed.last(f.t) else { return };
-    let there = spring(f.since(feed.start(0)), 150.0, 17.0);
-    if there <= 0.0 {
-        return;
-    }
-    let small = em * 0.72;
-    let size = |c: &mut Canvas, k: usize| match feed.line(k) {
-        Some(l) => {
-            let w = wrap(f, c, l, em, f.em * 6.6);
-            vec2(w.width * 0.5, w.rows.len() as f32 * height * 0.5)
-        }
-        None => {
-            let wide = (c.measure(f.font, &song.title) * em).max(c.measure(f.font, &song.artist) * small);
-            vec2(wide.min(f.em * 7.0) * 0.5, height * if song.artist.is_empty() { 0.5 } else { 0.95 })
-        }
-    };
-    let moved = |k: usize| if k == 0 { 1.0 } else { spring(f.since(feed.start(k)), 210.0, 24.0) };
-    let sizes = [now.saturating_sub(1), now].map(|k| size(c, k));
-    let inner = if now == 0 { sizes[1] } else { sizes[0].lerp(sizes[1], moved(now)) };
-    // Hung from its top edge, so that it only ever grows downwards.
-    let half = inner + vec2(em * 1.75, em * 0.58);
-    let top = f.center.y - f.em * 3.75 - (1.0 - there) * em * 2.0;
-    let mid = vec2(f.center.x, top + half.y);
+    let &Sheet { ref feed, now, there, sizes, mid, half, em, small, height } = sheet;
     let alpha = smooth(there * 1.5);
     c.scope(id(28, IVec2::ZERO));
     shadow(c, mid, half, em * 0.9, 0.4 * alpha);
-    let sheet = Rgb(0.12, 0.13, 0.155);
-    c.rect(mid, half, RectLook::fill(sheet.mix(WHITE, 0.05).a(0.96 * alpha)).to(sheet.a(0.96 * alpha)).radius(em * 0.85));
+    let paper = Rgb(0.12, 0.13, 0.155);
+    c.rect(mid, half, RectLook::fill(paper.mix(WHITE, 0.05).a(0.96 * alpha)).to(paper.a(0.96 * alpha)).radius(em * 0.85));
     c.rect(mid, half, RectLook::fill(WHITE.a(0.07 * alpha)).radius(em * 0.85).border(em * 0.04));
     // The arrow bends as the next turn becomes known.
     let mark = vec2(mid.x - half.x + em * 1.3, mid.y);
@@ -670,10 +702,10 @@ fn card(f: &Frame, c: &mut Canvas, turn: impl Fn(usize) -> f32, turned: impl Fn(
     let pin = Pose { scale: 1.0 - going, ..Pose::still(Ink::new(f.theme.highlight).alpha(alpha * (1.0 - going))) };
     c.icon(Icon { name: "map-pin", struck: false }, mark, em * 1.35, &pin);
     let left = mid.x - half.x + em * 2.7;
-    c.cut(top + em * 0.1, mid.y + half.y - em * 0.1, |c| {
+    c.cut(mid.y - half.y + em * 0.1, mid.y + half.y - em * 0.1, |c| {
         for k in now.saturating_sub(1)..=now {
             // The old line leaves upwards as the new one comes in from below.
-            let come = if k == 0 { 1.0 } else { spring(f.since(feed.start(k)), 190.0, 23.0) };
+            let come = if k == 0 { 1.0 } else { spring(f.since(feed.start(k) + 0.08), 210.0, 24.0) };
             let go = if k < now { smooth(f.since(feed.start(now)) / 0.2) } else { 0.0 };
             let a = alpha * smooth(come * 1.4) * (1.0 - go);
             if a <= 0.0 {

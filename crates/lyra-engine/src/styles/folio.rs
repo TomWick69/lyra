@@ -214,7 +214,8 @@ fn spring_of(word: usize) -> (f32, f32) {
 
 /// `whole` if the first word is to take up its room at once.
 fn block(f: &Frame, c: &mut Canvas, font: FontId, p: &Phrase, whole: bool) -> Block {
-    let words = &f.song.words;
+    let song = f.song;
+    let words = &song.words;
     let all = p.words();
     let came = |i: usize| if whole && i == all.start { 1.0 } else { shove(f, i) };
     // How much a word is the one being sung.
@@ -239,7 +240,7 @@ fn block(f: &Frame, c: &mut Canvas, font: FontId, p: &Phrase, whole: bool) -> Bl
             continue;
         }
         // Natural widths at this height, and how much of the row each word claims.
-        let shaped: Vec<_> = range.clone().map(|i| c.text.shape(font, &words[i].text.to_uppercase())).collect();
+        let shaped: Vec<_> = range.clone().map(|i| c.text.shape(font, &bare(&words[i].text).to_uppercase())).collect();
         // The letters fill the row, with the signs that some have above or below them.
         let (over, under) = reach(&shaped);
         let em = h / (over + under).max(0.1);
@@ -260,10 +261,10 @@ fn block(f: &Frame, c: &mut Canvas, font: FontId, p: &Phrase, whole: bool) -> Bl
             placed.push((i, s, x, w));
             x += w;
         }
-        if placed.iter().any(|w| w.1.rtl) {
-            for (_, _, x, w) in &mut placed {
-                *x = width - *x - *w;
-            }
+        if song.rtl || placed.iter().any(|w| w.1.rtl) {
+            let mut places: Vec<_> = placed.iter().map(|(_, s, x, w)| (*x, *w, s.rtl)).collect();
+            settle(&mut places, song.rtl);
+            placed.iter_mut().zip(places).for_each(|(word, place)| word.2 = place.0);
         }
         size.x = size.x.max(width);
         rows.push(Bar { base: top + h - under * em, em, width, words: placed });

@@ -200,7 +200,10 @@ $a = Start-Process $lyra -ArgumentList '/s' -PassThru
 Start-Sleep 4
 $i = Shot '9-screen-saver'
 Check 'the screen saver runs' (-not $a.HasExited -and (Covered $i))
-Check 'with a picture of its own' ((Coloured $i ($w*0.6) ($h*0.6) ($w*0.95) ($h*0.95)) -gt 2000)
+# Drawn without a graphics card, the picture takes its time to fade in.
+for ($n = 0; ($seen = Coloured $i ($w*0.6) ($h*0.6) ($w*0.95) ($h*0.95)) -le 2000 -and $n -lt 8; $n++) { Start-Sleep 1; $i = Shot '9-screen-saver' }
+"coloured points of the picture: $seen, looked $n times more"
+Check 'with a picture of its own' ($seen -gt 2000)
 [W]::SetCursorPos(300, 300) | Out-Null; [W]::mouse_event(1, 60, 60, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200; [W]::mouse_event(1, 60, 60, 0, [IntPtr]::Zero)
 Start-Sleep 3
 Check 'moving the mouse ends it' $a.HasExited

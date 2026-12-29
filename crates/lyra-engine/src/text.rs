@@ -97,6 +97,21 @@ impl Shaped {
     }
 }
 
+/// Puts the words of a row where they are read. Each has its left end, its width, and whether
+/// it is read from right to left; they come one after another from the left, in the order they
+/// are sung. `rtl` if the row as a whole runs from right to left.
+pub fn settle(words: &mut [(f32, f32, bool)], rtl: bool) {
+    let turn = |words: &mut [(f32, f32, bool)]| {
+        let ends = words.iter().fold((f32::MAX, f32::MIN), |e, w| (e.0.min(w.0), e.1.max(w.0 + w.1)));
+        words.iter_mut().for_each(|w| w.0 = ends.0 + ends.1 - w.0 - w.1);
+    };
+    if rtl {
+        turn(words);
+    }
+    // Words of the other kind keep an order of their own.
+    words.chunk_by_mut(|a, b| a.2 == b.2).filter(|run| run[0].2 != rtl).for_each(turn);
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Entry {
     /// Texel rectangle in the atlas.
@@ -300,20 +315,23 @@ impl Text {
         if let Some(s) = self.lines.get(font as usize).and_then(|m| m.get(text)) {
             return s.clone();
         }
-        let mut words: Vec<_> = text.split(' ').map(|w| self.shape(font, w)).collect();
-        let rtl = words.iter().any(|w| w.rtl);
-        if rtl {
-            words.reverse();
-        }
+        let words: Vec<_> = text.split(' ').map(|w| self.shape(font, w)).collect();
+        let rtl = words.iter().filter(|w| w.rtl).count() * 2 > words.len();
         let mut out = Shaped { letters: Vec::new(), width: 0.0, joined: false, rtl, ..*words[0] };
-        for (i, w) in words.iter().enumerate() {
-            out.width += if i > 0 { SPACE } else { 0.0 };
-            out.letters.extend(w.letters.iter().map(|l| Letter { x: l.x + out.width, ..l.clone() }));
+        let mut places = Vec::with_capacity(words.len());
+        for w in &words {
+            out.width += if places.is_empty() { 0.0 } else { SPACE };
+            places.push((out.width, w.width, w.rtl));
             out.width += w.width;
             out.joined |= w.joined;
             out.top = out.top.max(w.top);
             out.low = out.low.max(w.low);
         }
+        settle(&mut places, rtl);
+        for (w, place) in words.iter().zip(places) {
+            out.letters.extend(w.letters.iter().map(|l| Letter { x: l.x + place.0, ..l.clone() }));
+        }
+        out.letters.sort_by(|a, b| a.x.total_cmp(&b.x));
         let s = Arc::new(out);
         keep(&mut self.lines, font, text, s.clone());
         s
@@ -909,6 +927,25 @@ mod tests {
         }
         let s = t.shape(0, "boat");
         assert_eq!((s.read(0), s.read(3)), (0, 3));
+    }
+
+    #[test]
+    fn rows_that_mix_directions_read_well() {
+        let row = |kinds: &str, rtl: bool| {
+            let mut words: Vec<_> = kinds.chars().enumerate().map(|(i, c)| (i as f32 * 2.0, 1.0, c == 'a')).collect();
+            settle(&mut words, rtl);
+            words.iter().map(|w| w.0 as i32 / 2).collect::<Vec<_>>()
+        };
+        assert_eq!(row("eee", false), [0, 1, 2]);
+        assert_eq!(row("aaa", false), [2, 1, 0]);
+        assert_eq!(row("aaa", true), [2, 1, 0]);
+        // Words read from right to left in a row that is not, and the other way round.
+        assert_eq!(row("eaae", false), [0, 2, 1, 3]);
+        assert_eq!(row("aeea", true), [3, 1, 2, 0]);
+        // Wide words keep their gaps.
+        let mut words = [(0.0, 1.0, true), (1.5, 4.0, true), (6.0, 2.0, false)];
+        settle(&mut words, false);
+        assert_eq!(words.map(|w| w.0), [4.5, 0.0, 6.0]);
     }
 
     #[test]

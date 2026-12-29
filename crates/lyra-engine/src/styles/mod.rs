@@ -15,7 +15,7 @@ use crate::canvas::{Canvas, Ink, Pose};
 use crate::ease::*;
 use crate::frame::Frame;
 use crate::soul::{Mood, GONE};
-use crate::text::{Shaped, Text};
+use crate::text::{settle, Shaped, Text};
 use glam::{vec2, Vec2};
 use lyra_core::icons::Icon;
 use lyra_core::{Rgb, Song};
@@ -129,12 +129,12 @@ pub const ICON: f32 = 0.98;
 pub fn row(f: &Frame, text: &mut Text, words: Range<usize>, em: f32, icons: bool) -> (Vec<Placed>, f32) {
     let mut out = Vec::new();
     let mut x = 0.0;
-    let mut rtl = false;
+    let mut turned = false;
     let end = words.end;
     for i in words {
         let w = &f.song.words[i];
         let shaped = text.shape(f.font, &w.text);
-        rtl |= shaped.rtl;
+        turned |= shaped.rtl;
         let icon = w.icon.filter(|_| icons);
         let lead = if icon.is_some() { ICON + 0.13 } else { 0.0 };
         let width = (lead + shaped.width) * em;
@@ -148,18 +148,21 @@ pub fn row(f: &Frame, text: &mut Text, words: Range<usize>, em: f32, icons: bool
         });
         x += width + if w.space_after && i + 1 < end { SPACE * em } else { 0.0 };
     }
-    if rtl {
-        for p in &mut out {
-            let nx = x - p.x - p.width;
-            let shift = nx - p.x;
-            // The icon leads the word, so it sits on its right.
-            if let Some(ic) = &mut p.icon {
-                ic.1 = nx + p.width - ICON * 0.5 * em;
-                p.text_x = nx;
-            } else {
-                p.text_x += shift;
+    if turned || f.song.rtl {
+        let mut places: Vec<_> = out.iter().map(|p| (p.x, p.width, p.shaped.rtl)).collect();
+        settle(&mut places, f.song.rtl);
+        for (p, (x, ..)) in out.iter_mut().zip(places) {
+            let shift = x - p.x;
+            p.x = x;
+            p.text_x += shift;
+            if let Some(icon) = &mut p.icon {
+                icon.1 += shift;
+                // It leads the word, so it sits on the right of one that is read from there.
+                if p.shaped.rtl {
+                    icon.1 = x + p.width - ICON * 0.5 * em;
+                    p.text_x = x;
+                }
             }
-            p.x = nx;
         }
     }
     (out, x)
@@ -169,6 +172,12 @@ pub fn row(f: &Frame, text: &mut Text, words: Range<usize>, em: f32, icons: bool
 /// further than in Latin.
 pub fn reach<'a>(words: impl IntoIterator<Item = &'a Arc<Shaped>>) -> (f32, f32) {
     words.into_iter().fold((0.0, 0.0), |(top, low), s| (s.top.max(top), s.low.max(low)))
+}
+
+/// A word without the commas and quotes around it, for words as large as on a poster.
+pub fn bare(text: &str) -> &str {
+    let inner = text.trim_matches(|c: char| ",.;:\"()“”„«»،؛，。、；：…「」『』（）《》".contains(c));
+    if inner.is_empty() { text } else { inner }
 }
 
 /// A line's words, wrapped to `max` pixels.

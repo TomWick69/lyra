@@ -126,7 +126,21 @@ fn bulge(f: &Frame, c: &mut Canvas, icons: bool) {
         s - (1.0 - out_back(in_out(x / lerp(0.27, 0.36, hash(i, 830))), lerp(0.0, 0.5, hash(i, 831))))
     });
     c.lens = Some(Lens { center: f.center, radius: vec2(em * 3.4, em * 1.55), power: 0.62 });
-    for i in sung.saturating_sub(5)..(sung + 2).min(song.words.len()) {
+    let seen = sung.saturating_sub(5)..(sung + 2).min(song.words.len());
+    // How far down each of them is. Tails below and tall letters above get the room they need.
+    let mut down = vec![0.0f32];
+    for i in seen.clone() {
+        let [a, b] = [i, (i + 1).min(song.words.len() - 1)].map(|i| c.text.shape(f.font, &song.words[i].text));
+        let need = a.low + a.cap * 0.5 + b.top - b.cap * 0.5 + 0.06;
+        down.push(down[down.len() - 1] + (need * em).max(height));
+    }
+    let gone_by = |k: f32| {
+        let k = k - seen.start as f32;
+        let n = (k.max(0.0) as usize).min(down.len().saturating_sub(2));
+        if down.len() < 2 { 0.0 } else { lerp(down[n], down[n + 1], k - n as f32) }
+    };
+    let turned = gone_by(at);
+    for i in seen.clone() {
         let d = i as f32 - at;
         if d.abs() > 2.6 {
             continue;
@@ -141,7 +155,7 @@ fn bulge(f: &Frame, c: &mut Canvas, icons: bool) {
         // Words lean and sidle a little while they roll, and stand straight in the middle.
         let away = d.clamp(-1.6, 1.6);
         let left = f.center.x - full * 0.5 + own(0) * em * 0.5 * away;
-        let y = f.center.y + d * height;
+        let y = f.center.y + gone_by(i as f32) - turned;
         let color = f.theme.secondary.mix(f.theme.lyric, near);
         let alpha = edge * awake(f, i, 0.12, 1.6) * lerp(0.75, 1.0, near);
         let ink = Ink::new(color).alpha(alpha).weight(near * 0.018);

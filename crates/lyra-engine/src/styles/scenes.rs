@@ -57,12 +57,14 @@ impl<'a> Piece<'a> {
     }
 }
 
-/// A piece on its line: how far its icon has popped up, and where it is, in pixels.
+/// A piece on its line: how far its icon has popped up, and, in pixels, where it is and
+/// where the caret goes from there once the space after it is typed.
 struct Typed {
     shaped: Arc<Shaped>,
     pop: f32,
     x: f32,
     wide: f32,
+    next: f32,
 }
 
 /// A line of the song as a line of code.
@@ -167,7 +169,7 @@ fn code(f: &Frame, c: &mut Canvas, icons: bool) {
             let icon = icon_of(p).is_some();
             wide += shaped.width + cell * (p.space as u8 + 2 * icon as u8) as f32;
             let pop = if icon { spring(f.since(p.at), 240.0, lerp(12.0, 18.0, hash(l, n))) } else { 0.0 };
-            typed.push(Typed { shaped, pop, x: 0.0, wide: 0.0 });
+            typed.push(Typed { shaped, pop, x: 0.0, wide: 0.0, next: 0.0 });
         }
         let squeeze = (cols * 0.96 * cell / wide).min(1.0);
         let (e, a) = (em * squeeze, adv * squeeze);
@@ -176,15 +178,18 @@ fn code(f: &Frame, c: &mut Canvas, icons: bool) {
         let mut x = start;
         for (p, t) in pieces.iter().zip(&mut typed) {
             t.x = x;
-            t.wide = room(t) + t.shaped.width * e + if p.space { a } else { 0.0 };
-            x += t.wide;
+            t.wide = room(t) + t.shaped.width * e;
+            x += t.wide + if p.space { a } else { 0.0 };
+            t.next = x;
         }
         // Words that are read from right to left are laid out that way too.
         for run in typed.chunk_by_mut(|a, b| a.shaped.rtl && b.shaped.rtl).filter(|run| run[0].shaped.rtl) {
-            let (from, last) = (run[0].x, &run[run.len() - 1]);
-            let to = last.x + last.wide;
-            for t in run {
-                t.x = from + to - t.x - t.wide;
+            let (count, from, last) = (run.len(), run[0].x, &run[run.len() - 1]);
+            let ends = from + last.x + last.wide;
+            for (i, t) in run.iter_mut().enumerate() {
+                t.x = ends - t.x - t.wide;
+                // What follows them stands on their right again.
+                t.next = if i + 1 < count { ends - t.next } else { t.next };
             }
         }
         c.scope(l * 1000);
@@ -221,15 +226,15 @@ fn code(f: &Frame, c: &mut Canvas, icons: bool) {
             let age = |i: usize| f.since(p.at + (i as f64 + 0.7 * hash(l * 131 + n * 17 + i, 960) as f64) * step);
             let mut done = room(t);
             for i in 0..strokes {
-                done += if i < count { s.letters[s.read(i)].w * e } else { a };
+                done += if i < count { s.letters[s.read(i)].w * e } else { 0.0 };
+                let to = if i < count { along(done) } else { t.next };
                 let age = age(i);
                 if age >= -0.05 {
-                    cursor = lerp(cursor, along(done), smooth((age + 0.05) / 0.06));
+                    cursor = lerp(cursor, to, smooth((age + 0.05) / 0.06));
                     busy = busy.max(smooth((age + 0.05) / 0.04) * (1.0 - smooth((age - 0.4) / 0.12)));
                 }
             }
-            let left = if rtl { along(done) + if p.space { a } else { 0.0 } } else { along(room(t)) };
-            c.word(s, vec2(left, y), e, |k, _| {
+            c.word(s, vec2(if rtl { t.x } else { along(room(t)) }, y), e, |k, _| {
                 let age = age(k);
                 let hot = (-age * 5.0).exp();
                 let ink = Ink::new(color(p.tok).mix(Rgb::WHITE, hot * 0.6)).alpha(fade * smooth((age + 0.003) / 0.04));
