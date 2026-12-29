@@ -41,6 +41,14 @@ function Shot($name) {
   $i.Save("$Out/$name.png"); $g.Dispose()
   return $i
 }
+# Takes pictures until something can be seen on one, for twenty seconds at most: where no
+# graphics card draws, it takes its time to get to the screen. $took says how long it was.
+function See($name, [scriptblock]$what) {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  do { $i = Shot $name; $seen = & $what $i } while (-not $seen -and $clock.ElapsedMilliseconds -lt 20000)
+  $script:took = $clock.ElapsedMilliseconds
+  return $i
+}
 function Keys([byte[]]$k) {
   foreach ($x in $k) { [W]::keybd_event($x, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 30 }
   [array]::Reverse($k)
@@ -168,7 +176,7 @@ Shot '4-next-style' | Out-Null
 Keys @($ctrl, $alt, 0xBC); Start-Sleep 1
 
 Keys @($ctrl, $alt, 0x4B); Start-Sleep 3      # Ctrl Alt K
-$i = Shot '5-stage'
+$i = See '5-stage' { Covered $args[0] }
 Check 'the stage covers the screen' (Covered $i)
 Check 'and the taskbar' (InFront (Overlay) $bar)
 Check 'the stage takes the keyboard' ([W]::GetForegroundWindow() -eq (Overlay))
@@ -178,9 +186,8 @@ Keys @(0x20); Start-Sleep 1
 Keys @(0x1B); $timer.Restart()                # Esc
 while (-not (Passes) -and $timer.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 20 }
 $shut = $timer.ElapsedMilliseconds
-# Drawn without a graphics card, the next picture takes its time to get to the screen.
-do { $i = Shot '6-after-stage' } while ((Covered $i) -and $timer.ElapsedMilliseconds -lt 10000)
-"from Esc to the end of the stage: $shut ms, and off the screen after $($timer.ElapsedMilliseconds) ms"
+$i = See '6-after-stage' { -not (Covered $args[0]) }
+"from Esc to the end of the stage: $shut ms, and off the screen $took ms later"
 Check 'Esc closes the stage' (-not (Covered $i))
 Check 'and the light goes back behind the taskbar' (InFront $bar (Overlay))
 Keys @($ctrl, $alt, 0x4B); Start-Sleep 3
@@ -210,27 +217,26 @@ foreach ($p in 'styles', 'look', 'light', 'stage', 'settings') {
   Stop-Process -Id $a.Id -Force; Start-Sleep 1
 }
 
-# The other choices for the taskbar, and a stage as it was set in the first version.
-Change { param($s) $s.light.taskbar = 'Over'; $s.stage.backdrop = 'Black' }
+# The other choices for the taskbar, and a stage as it was set in the first version. In one
+# style, as others would paint the place that is looked at.
+Change { param($s) $s.light.taskbar = 'Over'; $s.stage.backdrop = 'Black'; $s.within.on = $false }
 $a = Start-Process $lyra -ArgumentList '--tray' -PassThru
 Start-Sleep 5
 $most = (1..8 | ForEach-Object { Start-Sleep -Milliseconds 400; Coloured (Shot '9-over-taskbar') 0 ($r.T+2) $w ($r.B-1) } | Measure-Object -Maximum).Maximum
 Check 'the light can go over the taskbar' ((InFront (Overlay) $bar) -and $most -gt $plain + 200)
 Keys @($ctrl, $alt, 0x4B); Start-Sleep 3
-$i = Shot '9-black-stage'
-$c = $i.GetPixel([int]($w*0.25), [int]($h*0.8))
-Check 'the stage can be black' ($c.R -lt 12 -and $c.G -lt 12 -and $c.B -lt 12)
+function Black($i) { $c = $i.GetPixel([int]($w*0.25), [int]($h*0.8)); return $c.R -lt 12 -and $c.G -lt 12 -and $c.B -lt 12 }
+Check 'the stage can be black' (Black (See '9-black-stage' { Black $args[0] }))
 Stop-Process -Id $a.Id -Force; Start-Sleep 1
-Change { param($s) $s.light.taskbar = 'Behind'; $s.stage.backdrop = 'Picture'; $s.stage.picture = "$here\cover.png"; $s.stage.blur = 0; $s.stage.opacity = 1; $s.stage.darkness = 0; $s.stage.face = 'Flip' }
+Change { param($s) $s.within.on = $true; $s.light.taskbar = 'Behind'; $s.stage.backdrop = 'Picture'; $s.stage.picture = "$here\cover.png"; $s.stage.blur = 0; $s.stage.opacity = 1; $s.stage.darkness = 0; $s.stage.face = 'Flip' }
 
 $a = Start-Process $lyra -ArgumentList '/s' -PassThru
 Start-Sleep 4
-$i = Shot '9-screen-saver'
+function Corner($i) { return Coloured $i ($w*0.6) ($h*0.6) ($w*0.95) ($h*0.95) }
+$i = See '9-screen-saver' { (Corner $args[0]) -gt 2000 }
 Check 'the screen saver runs' (-not $a.HasExited -and (Covered $i))
-# Drawn without a graphics card, the picture takes its time to fade in.
-for ($n = 0; ($seen = Coloured $i ($w*0.6) ($h*0.6) ($w*0.95) ($h*0.95)) -le 2000 -and $n -lt 8; $n++) { Start-Sleep 1; $i = Shot '9-screen-saver' }
-"coloured points of the picture: $seen, looked $n times more"
-Check 'with a picture of its own' ($seen -gt 2000)
+"coloured points of the picture: $(Corner $i), $took ms later"
+Check 'with a picture of its own' ((Corner $i) -gt 2000)
 $timer.Restart()
 [W]::SetCursorPos(300, 300) | Out-Null; [W]::mouse_event(1, 60, 60, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200; [W]::mouse_event(1, 60, 60, 0, [IntPtr]::Zero)
 while (-not $a.HasExited -and $timer.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 20 }

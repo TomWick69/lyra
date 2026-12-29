@@ -97,8 +97,8 @@ pub struct App {
     /// Where the overlays were last put.
     taskbar: Taskbar,
     stage: Option<Stage>,
-    /// How the stage makes room for the lyrics, while it is open.
-    layout: Option<Layout>,
+    /// How the stage made room for the lyrics in its last picture, and when that was.
+    layout: Option<(Layout, Instant)>,
     runner: Runner,
     /// How visible the lyrics and the light are; they fade, never blink.
     lyrics_in: f32,
@@ -657,8 +657,8 @@ impl App {
         };
         let styles = m.edit.change(t).unwrap_or((look.style, look.style, 1.0));
         let want = Layout::between(styles);
-        let layout = self.layout.map_or(want, |l| l.follow(&want, dt));
-        self.layout = staged.then_some(layout);
+        let layout = self.layout.map_or(want, |(l, at)| l.follow(&want, now.saturating_duration_since(at).as_secs_f32()));
+        self.layout = staged.then_some((layout, now));
         let time = system::now();
         let fade = m.cover_fade(now);
         let song = Playing {

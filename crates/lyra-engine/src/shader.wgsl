@@ -248,17 +248,27 @@ fn blurred(t: texture_2d<f32>, uv: vec2f, depth: f32) -> vec3f {
     return mix(sharp, spline(t, uv, min(floor(level) + 1.0, last)), k);
 }
 
-// A picture that fills the screen, drifting a little, out of focus by `blur`. `hazy` is the
-// same picture with that done already.
-// `lean` is how the camera has moved it, and `frost` blurs it further, for glass that is not clear.
-fn filling(t: texture_2d<f32>, hazy: texture_2d<f32>, p: vec2f, lean: vec3f, screen: vec2f, time: f32, blur: f32, frost: f32) -> vec3f {
-    let size = vec2f(textureDimensions(t, 0));
+// How much of a picture is seen where it fills the screen, as a share of both its sides.
+fn seen_of(size: vec2f, screen: vec2f, time: f32) -> vec2f {
     let wide = screen.x / screen.y * size.y / size.x;
-    let part = select(vec2f(wide, 1.0), vec2f(1.0, 1.0 / wide), wide > 1.0) * (0.9 + 0.03 * sin(time * 0.6));
+    return select(vec2f(wide, 1.0), vec2f(1.0, 1.0 / wide), wide > 1.0) * (0.9 + 0.03 * sin(time * 0.6));
+}
+
+// Which place in it is at `p` on the screen: it drifts a little, and `lean` is how the camera has
+// moved it.
+fn drift(p: vec2f, part: vec2f, lean: vec3f, time: f32) -> vec2f {
     // However it moves, its own edges are never seen.
     let half = min(part * 0.5 * exp(-lean.z), vec2f(0.5));
     let mid = 0.5 + (1.0 - part) * 0.25 * vec2f(sin(time * 0.4), cos(time * 0.5)) - lean.xy * part;
-    let uv = clamp(mid, half, 1.0 - half) + (p - 0.5) * 2.0 * half;
+    return clamp(mid, half, 1.0 - half) + (p - 0.5) * 2.0 * half;
+}
+
+// A picture that fills the screen, out of focus by `blur`. `hazy` is the same picture with that
+// done already, and `frost` blurs it further, for glass that is not clear.
+fn filling(t: texture_2d<f32>, hazy: texture_2d<f32>, p: vec2f, lean: vec3f, screen: vec2f, time: f32, blur: f32, frost: f32) -> vec3f {
+    let size = vec2f(textureDimensions(t, 0));
+    let part = seen_of(size, screen, time);
+    let uv = drift(p, part, lean, time);
     let deep = depth(t, blur);
     // Never finer than the screen can show.
     var level = max(deep, log2(max(part.x * size.x / screen.x, 1.0)));
@@ -281,31 +291,38 @@ fn fs_haze(@builtin(position) at: vec4f) -> @location(0) vec4f {
     return vec4f(blurred(picture, at.xy / g.size, depth(picture, g.fade)), 1.0);
 }
 
-// The picture behind everything at `p`, a share of the screen. `how` is its time, its blur and
-// which one it is, `shade` how dark it is and where the words are, and `lean` how the camera has
-// moved it.
-fn scenery(p: vec2f, how: vec3f, shade: vec3f, lean: vec3f, screen: vec2f, frost: f32) -> vec3f {
-    let time = how.x;
-    let blur = how.y;
-    let kind = how.z;
-    var c: vec3f;
-    if kind < 0.5 {
-        c = colours(0.5 + (p - 0.5) * exp(-lean.z) - lean.xy, time);
-    } else if kind > 1.5 {
-        c = filling(picture, haze, p, lean, screen, time, blur, frost);
-    } else {
-        c = filling(cover, haze, p, lean, screen, time, blur, frost);
-        if g.fade < 1.0 { c = mix(filling(old_cover, old_haze, p, lean, screen, time, blur, frost), c, g.fade); }
-    }
+// A picture behind everything at `p`, a share of the screen, as it is.
+fn pictured(p: vec2f, how: vec3f, lean: vec3f, screen: vec2f, frost: f32) -> vec3f {
+    if how.z > 1.5 { return filling(picture, haze, p, lean, screen, how.x, how.y, frost); }
+    let c = filling(cover, haze, p, lean, screen, how.x, how.y, frost);
+    if g.fade >= 1.0 { return c; }
+    return mix(filling(old_cover, old_haze, p, lean, screen, how.x, how.y, frost), c, g.fade);
+}
+
+// The colours of the cover there.
+fn coloured(p: vec2f, how: vec3f, lean: vec3f) -> vec3f {
+    return colours(0.5 + (p - 0.5) * exp(-lean.z) - lean.xy, how.x);
+}
+
+// Makes it step back behind the words. `shade` is how dark it is and where the words are.
+fn shaded(seen: vec3f, p: vec2f, how: vec3f, shade: vec3f) -> vec3f {
+    var c = seen;
     let grey = dot(c, LUMA);
     // Blur and shade both take some of the colour with them.
-    if kind > 0.5 { c = max(mix(vec3f(grey), c, 1.0 + 0.4 * blur + 0.3 * shade.x), vec3f(0.0)); }
+    if how.z > 0.5 { c = max(mix(vec3f(grey), c, 1.0 + 0.4 * how.y + 0.3 * shade.x), vec3f(0.0)); }
     // Bright parts give way most, and what is behind the words more than the rest.
     let far = (p - shade.yz) / vec2f(0.42, 0.26);
     let words = exp(-dot(far, far) * 0.5);
     c *= (1.0 - 0.42 * shade.x) / (1.0 + shade.x * (2.1 * grey + 0.9 * words));
     let corner = 1.0 - 1.1 * dot(p - 0.5, p - 0.5);
     return c * corner;
+}
+
+// What is behind everything. `how` is its time, its blur, and which one it is.
+fn scenery(p: vec2f, how: vec3f, shade: vec3f, lean: vec3f, screen: vec2f, frost: f32) -> vec3f {
+    var c: vec3f;
+    if how.z < 0.5 { c = coloured(p, how, lean); } else { c = pictured(p, how, lean, screen, frost); }
+    return shaded(c, p, how, shade);
 }
 
 // The same as it is seen from in front of it, at a place in pixels.
@@ -396,8 +413,9 @@ fn slab(p: vec2f, half: vec2f, r: f32) -> vec3f {
     return vec3f(r - long, normalize(pow(c / long, vec2f(e - 1.0))) * side);
 }
 
-fn backdrop(v: V) -> vec3f {
-    return scenery(v.uv, v.a.xyz, v.b.xyz, v.color2.xyz, v.m.xy, 0.0) * v.color.rgb + (noise(v.pos.xy) - 0.5) / 160.0;
+fn backdrop(v: V, seen: vec3f) -> vec4f {
+    let c = shaded(seen, v.uv, v.a.xyz, v.b.xyz) * v.color.rgb + (noise(v.pos.xy) - 0.5) / 160.0;
+    return vec4f(c * v.color.a, v.color.a);
 }
 
 // How deep inside a letter of glass a place is, in texels, while it turns into another one.
@@ -441,64 +459,92 @@ fn thread(v: V, dx: vec2f, dy: vec2f, unit: f32) -> vec4f {
     return vec4f(col.rgb, 1.0) * (col.a * k);
 }
 
+// How a place inside something changes from one pixel to the next, and how it moved.
+struct Step {
+    // One pixel to the right, and one down, in local units.
+    dx: vec2f,
+    dy: vec2f,
+    // Local units per pixel.
+    unit: f32,
+    // Which way it moved, in local units, and the pixels between two samples along it.
+    way: vec2f,
+    stride: f32,
+    // The furthest a sample lands from here. Where the edge is further away still, one is as
+    // good as all of them.
+    far: f32,
+    moving: bool,
+};
+
+// The pieces of a letter bent by a lens are told which way they moved, as each would work it out
+// a little differently, and the letter would come apart.
+fn step_of(v: V, told: bool) -> Step {
+    var s: Step;
+    s.dx = dpdx(v.uv);
+    s.dy = dpdy(v.uv);
+    s.unit = max(sqrt(abs(s.dx.x * s.dy.y - s.dx.y * s.dy.x)), 1e-5);
+    s.way = select(s.dx * v.m.x + s.dy * v.m.y, v.m.xy, told);
+    s.stride = length(s.way) / s.unit / f32(TAPS);
+    s.far = 0.5 * length(s.way) + length(vec4f(s.dx, s.dy)) * (1.0 + 2.0 * max(v.m.z, 0.0));
+    s.moving = dot(v.m.xy, v.m.xy) > 0.2 || v.m.z > 0.35;
+    return s;
+}
+
+// Every kind of thing has a program of its own: it is built sooner, and where no graphics card
+// draws, the processor goes through all of a program for every pixel. This one is for letters.
 @fragment
-fn fs(v: V) -> @location(0) vec4f {
-    let dx = dpdx(v.uv);
-    let dy = dpdy(v.uv);
-    // Local units per screen pixel.
-    let unit = max(sqrt(abs(dx.x * dy.y - dx.y * dy.x)), 1e-5);
-    let kind = v.m.w;
-    let moving = dot(v.m.xy, v.m.xy) > 0.2 || v.m.z > 0.35;
-    // Which way it moved, in local units. The pieces of a letter bent by a lens are told, as
-    // each would work it out a little differently, and the letter would come apart.
-    let way = select(dx * v.m.x + dy * v.m.y, v.m.xy, kind > 0.1 && kind < 0.5);
-    let stride = length(way) / unit / f32(TAPS);
-    // The furthest a sample lands from here. Where the edge is further away still, one is
-    // as good as all of them.
-    let far = 0.5 * length(way) + length(vec4f(dx, dy)) * (1.0 + 2.0 * max(v.m.z, 0.0));
+fn fs_letters(v: V) -> @location(0) vec4f {
+    let s = step_of(v, v.m.w > 0.1);
+    var c = v.color;
+    if v.m.z < -0.5 {
+        // The dark halo behind a letter.
+        let d = glyph(v.uv - s.dy * 1.5, v.b) + v.a.x;
+        let k = pow(clamp(1.0 + min(d, 0.0) / (SPREAD * 0.92), 0.0, 1.0), 2.0) * (1.0 - 0.7 * v.a.y);
+        return vec4f(0.0, 0.0, 0.0, k * c.a * in_band(v));
+    }
+    var k = 0.0;
+    let d = glyph(v.uv, v.b) + v.a.x;
+    if d < -s.far - 1.0 || v.a.y <= 0.0 && d > s.far + 1.0 {
+        k = step(0.0, d);
+    } else if s.moving {
+        let n = noise(v.pos.xy);
+        let edge = s.unit * max(max(1.0, v.m.z * 1.1), min(s.stride * 1.2, 2.5));
+        for (var i = 0; i < TAPS; i++) {
+            let o = tap(i, n, s.stride, v.m.z);
+            k += ink(glyph(v.uv + s.way * o.x + s.dx * o.y + s.dy * o.z, v.b) + v.a.x, v.a.y, edge);
+        }
+        k /= f32(TAPS);
+    } else {
+        k = ink(d, v.a.y, edge_of(v.uv, v.b, s.dx, s.dy, s.unit));
+    }
+    if v.a.z > 0.0 {
+        let halo = pow(clamp(1.0 + min(d, 0.0) / (SPREAD * 0.95), 0.0, 1.0), 2.4) * 0.62 * v.a.z;
+        k = k + (1.0 - k) * min(halo, 1.0);
+    }
+    if v.a.w > -9000.0 {
+        c = mix(v.color, v.color2, clamp((v.uv.x - v.a.w) / s.unit + 0.5, 0.0, 1.0));
+    } else {
+        let span = v.b.zw - v.b.xy;
+        c = mix(v.color, v.color2, clamp((v.uv.x - v.b.x - SPREAD) / max(span.x - 2.0 * SPREAD, 1.0), 0.0, 1.0));
+    }
+    k *= c.a;
+    return vec4f(c.rgb * k, k) * in_band(v);
+}
+
+// Boxes, covers and threads.
+@fragment
+fn fs_shapes(v: V) -> @location(0) vec4f {
+    let s = step_of(v, false);
+    if v.m.w > 2.5 { return thread(v, s.dx, s.dy, s.unit) * in_band(v); }
     var c = v.color;
     var k = 0.0;
-
-    if kind < 0.5 {
-        if v.m.z < -0.5 {
-            // The dark halo behind a letter.
-            let d = glyph(v.uv - dy * 1.5, v.b) + v.a.x;
-            k = pow(clamp(1.0 + min(d, 0.0) / (SPREAD * 0.92), 0.0, 1.0), 2.0) * (1.0 - 0.7 * v.a.y);
-            return vec4f(0.0, 0.0, 0.0, k * c.a * in_band(v));
-        }
-        let d = glyph(v.uv, v.b) + v.a.x;
-        if d < -far - 1.0 || v.a.y <= 0.0 && d > far + 1.0 {
-            k = step(0.0, d);
-        } else if moving {
-            let n = noise(v.pos.xy);
-            let edge = unit * max(max(1.0, v.m.z * 1.1), min(stride * 1.2, 2.5));
-            for (var i = 0; i < TAPS; i++) {
-                let o = tap(i, n, stride, v.m.z);
-                k += ink(glyph(v.uv + way * o.x + dx * o.y + dy * o.z, v.b) + v.a.x, v.a.y, edge);
-            }
-            k /= f32(TAPS);
-        } else {
-            k = ink(d, v.a.y, edge_of(v.uv, v.b, dx, dy, unit));
-        }
-        if v.a.z > 0.0 {
-            let halo = pow(clamp(1.0 + min(d, 0.0) / (SPREAD * 0.95), 0.0, 1.0), 2.4) * 0.62 * v.a.z;
-            k = k + (1.0 - k) * min(halo, 1.0);
-        }
-        if v.a.w > -9000.0 {
-            c = mix(v.color, v.color2, clamp((v.uv.x - v.a.w) / unit + 0.5, 0.0, 1.0));
-        } else {
-            let span = v.b.zw - v.b.xy;
-            c = mix(v.color, v.color2, clamp((v.uv.x - v.b.x - SPREAD) / max(span.x - 2.0 * SPREAD, 1.0), 0.0, 1.0));
-        }
-        k *= c.a;
-    } else if kind < 1.5 {
-        let edge = unit * max(1.0, min(stride * 1.2, 2.5)) + v.b.x * 2.0;
+    if v.m.w < 1.5 {
+        let edge = s.unit * max(1.0, min(s.stride * 1.2, 2.5)) + v.b.x * 2.0;
         let d = rect_edge(v.uv, v.a);
-        if moving && abs(d) < far + 0.5 * edge {
+        if s.moving && abs(d) < s.far + 0.5 * edge {
             let n = noise(v.pos.xy);
             for (var i = 0; i < TAPS; i++) {
-                let o = tap(i, n, stride, v.m.z);
-                k += clamp(0.5 - rect_edge(v.uv + way * o.x + dx * o.y + dy * o.z, v.a) / edge, 0.0, 1.0);
+                let o = tap(i, n, s.stride, v.m.z);
+                k += clamp(0.5 - rect_edge(v.uv + s.way * o.x + s.dx * o.y + s.dy * o.z, v.a) / edge, 0.0, 1.0);
             }
             k /= f32(TAPS);
         } else {
@@ -509,9 +555,9 @@ fn fs(v: V) -> @location(0) vec4f {
         }
         c = mix(v.color, v.color2, clamp(v.uv.y / (2.0 * max(v.a.y, 0.001)) + 0.5, 0.0, 1.0));
         k *= c.a;
-    } else if kind < 2.5 {
+    } else {
         let uv = mix(v.b.xy, v.b.zw, v.uv / (2.0 * v.a.xy) + 0.5);
-        let level = clamp(log2(unit * 640.0 / (2.0 * v.a.x) * (v.b.z - v.b.x)), 0.0, 6.0);
+        let level = clamp(log2(s.unit * 640.0 / (2.0 * v.a.x) * (v.b.z - v.b.x)), 0.0, 6.0);
         var art = textureSampleLevel(cover, smp, uv, level).rgb;
         if g.fade < 1.0 { art = mix(textureSampleLevel(old_cover, smp, uv, level).rgb, art, g.fade); }
         c = vec4f(art * v.color.rgb, v.color.a);
@@ -519,26 +565,45 @@ fn fs(v: V) -> @location(0) vec4f {
         let inset = v.a.xy - abs(v.uv);
         let sides = smoothstep(0.0, max(v.color2.x, 0.001), inset.x);
         let bottom = smoothstep(0.0, max(v.color2.y, 0.001), v.a.y - v.uv.y);
-        k = clamp(0.5 - box(v.uv, v.a.xy, v.a.z) / unit, 0.0, 1.0) * c.a;
+        k = clamp(0.5 - box(v.uv, v.a.xy, v.a.z) / s.unit, 0.0, 1.0) * c.a;
         if v.color2.x > 0.0 { k *= sides; }
         if v.color2.y > 0.0 { k *= bottom; }
-    } else if kind < 3.5 {
-        let l = light(v);
-        return vec4f(l.rgb * l.a, l.a);
-    } else {
-        return thread(v, dx, dy, unit) * in_band(v);
     }
     return vec4f(c.rgb * k, k) * in_band(v);
 }
 
-// What only the stage and the app's window need has programs of its own, so that lyrics on the
-// desktop never wait for them to be built. This one is for what is behind everything.
+// The light around the edges.
 @fragment
-fn fs_scenery(v: V) -> @location(0) vec4f {
-    return vec4f(backdrop(v) * v.color.a, v.color.a);
+fn fs_light(v: V) -> @location(0) vec4f {
+    let l = light(v);
+    return vec4f(l.rgb * l.a, l.a);
 }
 
-// And this one for slabs and letters of glass.
+// Only the stage and the app's window need what is from here on, so that lyrics on the desktop
+// never wait for it to be built. The cover's colours behind everything.
+@fragment
+fn fs_colours(v: V) -> @location(0) vec4f {
+    return backdrop(v, coloured(v.uv, v.a.xyz, v.color2.xyz));
+}
+
+// A picture behind everything of which all that is left has been worked out beforehand.
+@fragment
+fn fs_hazy(v: V) -> @location(0) vec4f {
+    let own = v.a.z > 1.5;
+    let size = vec2f(select(textureDimensions(cover, 0), textureDimensions(picture, 0), own));
+    let uv = drift(v.uv, seen_of(size, v.m.xy, v.a.x), v.color2.xyz, v.a.x);
+    var c = textureSampleLevel(haze, smp, uv, 0.0).rgb;
+    if g.fade < 1.0 && !own { c = mix(textureSampleLevel(old_haze, smp, uv, 0.0).rgb, c, g.fade); }
+    return backdrop(v, c);
+}
+
+// Any other picture.
+@fragment
+fn fs_picture(v: V) -> @location(0) vec4f {
+    return backdrop(v, pictured(v.uv, v.a.xyz, v.color2.xyz, v.m.xy, 0.0));
+}
+
+// Slabs and letters of glass.
 @fragment
 fn fs_glass(v: V) -> @location(0) vec4f {
     let dx = dpdx(v.uv);

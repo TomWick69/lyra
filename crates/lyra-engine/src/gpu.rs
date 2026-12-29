@@ -1,6 +1,6 @@
 //! Puts quads on a texture.
 
-use crate::canvas::{Quad, BACKDROP};
+use crate::canvas::{Quad, BACKDROP, LIGHT, RECT};
 use crate::frame::Behind;
 use crate::text::{Text, ATLAS};
 use lyra_core::quick::QuickMap;
@@ -35,20 +35,32 @@ pub struct Gpu {
     /// What is behind the stage, and the cover before it, with the blur worked out.
     haze: [wgpu::TextureView; 2],
     /// Which picture that is, how blurred it is, and the change of pictures it was made after.
-    hazy: Option<(u32, u32, u32)>,
+    haze_of: Option<(u32, u32, u32)>,
     changes: u32,
     hazer: wgpu::RenderPipeline,
-    pipelines: QuickMap<wgpu::TextureFormat, [Pipeline; 3]>,
+    pipelines: QuickMap<wgpu::TextureFormat, [Pipeline; PROGRAMS.len()]>,
 }
 
-/// The shader's programs. The first is for all that lyrics need, and there before anything is
-/// drawn. The others come a little later.
-const PROGRAMS: [&str; 3] = ["fs", "fs_scenery", "fs_glass"];
+/// The shader's programs. The first ones are for all that lyrics need, and there before anything
+/// is drawn. The others come a little later.
+const PROGRAMS: [&str; 7] = ["fs_letters", "fs_shapes", "fs_light", "fs_colours", "fs_hazy", "fs_picture", "fs_glass"];
+const FIRST: usize = 3;
 type Pipeline = Arc<OnceLock<wgpu::RenderPipeline>>;
 
-/// The one that draws `q`.
-fn program(q: &Quad) -> usize {
-    if q.is_glass() { 2 } else if q.kind == BACKDROP { 1 } else { 0 }
+/// The one that draws `q`. `hazy` is whether the picture behind everything is as in
+/// [`Gpu::hazy`].
+fn program(q: &Quad, hazy: bool) -> usize {
+    if q.kind < RECT {
+        0
+    } else if q.kind == LIGHT {
+        2
+    } else if q.kind == BACKDROP {
+        if q.a[2] == Behind::Colours as u8 as f32 { 3 } else if hazy { 4 } else { 5 }
+    } else if q.is_glass() {
+        6
+    } else {
+        1
+    }
 }
 
 /// The album cover, sharp and blurred.
@@ -168,7 +180,7 @@ impl Gpu {
             fade: 1.0,
             picture,
             haze,
-            hazy: None,
+            haze_of: None,
             changes: 0,
             hazer,
             pipelines: QuickMap::default(),
@@ -197,11 +209,12 @@ impl Gpu {
     }
 
     /// Works out the blur of what is behind the stage, unless it is done: once for all frames,
-    /// instead of for every pixel in each.
-    fn blur(&mut self, kind: u32, blur: f32) {
+    /// instead of for every pixel in each. Says whether that is all there is to see of it, or
+    /// whether it is so little blurred that there is more: the shader's `filling` asks the same.
+    fn hazy(&mut self, kind: u32, blur: f32) -> bool {
         let want = Some((kind, blur.to_bits(), self.changes));
-        if self.hazy != want {
-            self.hazy = want;
+        if self.haze_of != want {
+            self.haze_of = want;
             self.haze = if kind == Behind::Picture as u32 {
                 let one = self.blurred(&self.picture, blur);
                 [one.clone(), one]
@@ -210,6 +223,9 @@ impl Gpu {
             };
             self.share();
         }
+        let from = if kind == Behind::Picture as u32 { &self.picture } else { &self.cover.sharp }.texture();
+        let size = from.width().max(from.height()) as f32;
+        size <= 160.0 * (blur * (size.log2() - 3.6)).floor().exp2()
     }
 
     fn blurred(&self, picture: &wgpu::TextureView, blur: f32) -> wgpu::TextureView {
@@ -295,13 +311,16 @@ impl Gpu {
         if self.pipelines.contains_key(&format) {
             return;
         }
-        let made: [Pipeline; 3] = Default::default();
-        // Windows builds each of them every time, which takes it a while.
-        for (entry, made) in PROGRAMS.iter().zip(&made).skip(1) {
-            let (device, layout, shader, made) = (self.device.clone(), self.layout.clone(), self.shader.clone(), made.clone());
-            std::thread::spawn(move || made.set(make_pipeline(&device, &layout, &shader, entry, format)));
-        }
-        let _ = made[0].set(make_pipeline(&self.device, &self.layout, &self.shader, PROGRAMS[0], format));
+        let made: [Pipeline; PROGRAMS.len()] = Default::default();
+        let build = |i: usize| {
+            let (device, layout, shader, made) = (self.device.clone(), self.layout.clone(), self.shader.clone(), made[i].clone());
+            move || _ = made.set(make_pipeline(&device, &layout, &shader, PROGRAMS[i], format))
+        };
+        // Windows builds each of them every time, which takes it a while: side by side.
+        (1..FIRST).for_each(|i| _ = std::thread::spawn(build(i)));
+        build(0)();
+        made[..FIRST].iter().for_each(|p| _ = p.wait());
+        (FIRST..PROGRAMS.len()).for_each(|i| _ = std::thread::spawn(build(i)));
         self.pipelines.insert(format, made);
     }
 
@@ -314,9 +333,7 @@ impl Gpu {
     pub fn prepare(&mut self, slot: &mut Slot, size: (f32, f32), quads: &[Quad]) {
         // What fills the screen comes first, if there is anything.
         let back = quads.iter().take(3).find(|q| q.kind == BACKDROP);
-        if let Some(q) = back.filter(|q| q.a[2] > 0.5 && q.a[1] > 0.2) {
-            self.blur(q.a[2] as u32, q.a[1]);
-        }
+        let hazy = back.filter(|q| q.a[2] > 0.5 && q.a[1] > 0.2).is_some_and(|q| self.hazy(q.a[2] as u32, q.a[1]));
         let mut globals = [0.0; GLOBALS];
         globals[..4].copy_from_slice(&[size.0, size.1, self.fade, self.atlas.width() as f32]);
         // Glass has to know what is behind it.
@@ -328,9 +345,9 @@ impl Gpu {
         self.queue.write_buffer(buf, 0, bytemuck::cast_slice(&globals));
         slot.runs.clear();
         let mut from = 0;
-        for run in quads.chunk_by(|a, b| program(a) == program(b)) {
+        for run in quads.chunk_by(|a, b| program(a, hazy) == program(b, hazy)) {
             let to = from + run.len() as u32;
-            slot.runs.push((program(&run[0]), from..to));
+            slot.runs.push((program(&run[0], hazy), from..to));
             from = to;
         }
         if quads.is_empty() {
