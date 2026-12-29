@@ -25,9 +25,10 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
             if slide_row(ui, "Timing for every song", "Bluetooth speakers often need lyrics a little later.", &mut off, -2.0..=2.0, say) {
                 s.offset = (off as f64 * 20.0).round() / 20.0;
             }
-            let hint = "NetEase often has the time of every word. LRCLIB is always asked. Each gets only the title, artist and length.";
+            let hint = "It has them for more songs than LRCLIB, which is always asked. Each gets only the title, artist and length.";
             if switch_row(ui, cx, "Ask NetEase for word times", hint, &mut s.word_sources) {
                 cx.model.settings.word_sources = s.word_sources;
+                cx.model.store.forget_found(&cx.model.track);
                 cx.model.look_up();
             }
             row(ui, "Your own lyrics", "Files named \u{201c}Artist - Title.lrc\u{201d} or .ttml here come first.", 150.0, |ui| {

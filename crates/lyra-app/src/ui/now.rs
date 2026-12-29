@@ -219,10 +219,7 @@ fn bar(ui: &mut Eui, cx: &mut Cx, r: Rect) {
             if again {
                 cx.model.look_up();
             } else {
-                cx.model.search.title = cx.model.track.title.clone();
-                cx.model.search.artist = cx.model.track.artist.clone();
-                cx.model.search.results.clear();
-                cx.model.start_search();
+                cx.model.search_this();
                 cx.mem.searching = true;
             }
         }
@@ -397,7 +394,6 @@ pub fn search(ui: &mut Eui, cx: &mut Cx) {
                     ui.painter().galley(pos2(r.left() + 16.0, r.top() + 32.0), g, DIM);
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         cx.model.choose(f.lyrics.clone());
-                        cx.model.say("Using these lyrics for this song.");
                         cx.mem.searching = false;
                     }
                 }

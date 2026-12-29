@@ -1,0 +1,267 @@
+//! Several versions of one song's lyrics: how far apart they are in time, and what one can
+//! learn from another.
+
+use crate::matcher::normalize;
+use crate::model::{Lyrics, Word};
+use crate::timing::is_unspaced;
+
+/// How two versions of the same words differ in time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Apart {
+    /// How much later the lines of the first start than those of the second.
+    pub by: f64,
+    /// Three of four lines are within this of `by`.
+    pub loose: f64,
+}
+
+/// None when most of their words are not the same.
+pub fn apart(a: &Lyrics, b: &Lyrics) -> Option<Apart> {
+    let (a, b) = (spell(a), spell(b));
+    let pairs = shared(&a, &b);
+    if pairs.is_empty() || pairs.len() * 2 < a.len().min(b.len()) {
+        return None;
+    }
+    // A word alone can be the same by chance; three in a row are the same place.
+    let sure = |p: &&[(usize, usize)]| p[2] == (p[0].0 + 2, p[0].1 + 2) && b[p[0].1].opens;
+    let mut off: Vec<f64> = pairs.windows(3).filter(sure).map(|p| a[p[0].0].start - b[p[0].1].start).collect();
+    if off.len() < 4 {
+        return None;
+    }
+    off.sort_by(f64::total_cmp);
+    let by = off[off.len() / 2];
+    off.iter_mut().for_each(|o| *o = (*o - by).abs());
+    off.sort_by(f64::total_cmp);
+    Some(Apart { by, loose: off[off.len() * 3 / 4] })
+}
+
+/// Mends words that were torn apart, "clock s" say, where the other version has the same
+/// letters in one, and those that were starred out. The times stay.
+pub fn mend(l: &mut Lyrics, by: &Lyrics) {
+    let (a, b) = (spell(l), spell(by));
+    let mut pairs = shared(&a, &b);
+    pairs.push((a.len(), b.len()));
+    // Between the words that both have: where others stand, how many, and what belongs there.
+    let mut wrong = Vec::new();
+    let mut from = (0, 0);
+    for (i, j) in pairs {
+        let (mut here, there) = (&a[from.0..i], &b[from.1..j]);
+        from = (i + 1, j + 1);
+        let mut words = Vec::new();
+        while let Some(first) = here.first() {
+            let whole = there.iter().filter(|t| t.alone).find_map(|t| Some((pieces(here, &t.text)?, t)));
+            let n = whole.map_or(1, |w| w.0);
+            words.push((first, n, whole.map(|w| w.1)));
+            here = &here[n..];
+        }
+        let even = words.len() == there.len();
+        for (k, (first, n, whole)) in words.into_iter().enumerate() {
+            let starred = even && first.text == STARS && there[k].alone;
+            if let Some(word) = whole.or_else(|| starred.then(|| &there[k])) {
+                wrong.push((first, n, word));
+            }
+        }
+    }
+    // From the end, so that the places before stay what they are.
+    for (first, n, word) in wrong.into_iter().rev() {
+        let words = &mut l.lines[first.line].words;
+        let last = &words[first.word + n - 1];
+        let (end, space_after) = (last.end, last.space_after);
+        let mut text = by.lines[word.line].words[word.word].text.clone();
+        // The other may begin a line there, or not.
+        let was = Some(&words[first.word].text).filter(|w| n > 1 && *w != "i").and_then(|w| w.chars().next());
+        if let (Some(was), Some(is)) = (was, text.chars().next()) {
+            if was.to_lowercase().eq(is.to_lowercase()) {
+                text.replace_range(..is.len_utf8(), was.encode_utf8(&mut [0; 4]));
+            }
+        }
+        words.splice(first.word..first.word + n, [Word { text, start: first.start, end, space_after }]);
+    }
+}
+
+/// How many of these, two at least, spell the word together.
+fn pieces(a: &[Spelled], word: &str) -> Option<usize> {
+    let mut rest = word;
+    for (n, t) in a.iter().enumerate() {
+        if !t.alone || n > 0 && (t.line, t.word) != (a[0].line, a[0].word + n) {
+            return None;
+        }
+        rest = rest.strip_prefix(t.text.as_str())?;
+        if rest.is_empty() {
+            return (n > 0).then_some(n + 1);
+        }
+    }
+    None
+}
+
+/// How a word is spelled that was starred out.
+const STARS: &str = "*";
+
+/// A word in a form that can be compared, and where it stands.
+struct Spelled {
+    text: String,
+    start: f64,
+    line: usize,
+    word: usize,
+    /// It is all there is of that word.
+    alone: bool,
+    /// The first of its line.
+    opens: bool,
+}
+
+fn spell(l: &Lyrics) -> Vec<Spelled> {
+    let mut out = Vec::new();
+    for (line, words) in l.lines.iter().map(|l| &l.words).enumerate() {
+        let mut opens = true;
+        for (word, w) in words.iter().enumerate() {
+            let text = if w.text.contains("**") { STARS.into() } else { normalize(&w.text) };
+            // Some time these scripts by the character, and others by the word.
+            let parts: Vec<String> = if text.chars().any(is_unspaced) {
+                text.chars().filter(|c| *c != ' ').map(String::from).collect()
+            } else {
+                text.split(' ').filter(|p| !p.is_empty()).map(String::from).collect()
+            };
+            let alone = parts.len() == 1 && !text.chars().any(is_unspaced);
+            out.extend(parts.into_iter().map(|text| Spelled { text, start: w.start, line, word, alone, opens: std::mem::take(&mut opens) }));
+        }
+    }
+    // Longer than any song; a file with more would only take long.
+    out.truncate(3000);
+    out
+}
+
+/// The longest run of words, with gaps, that both have, as places in each.
+fn shared(a: &[Spelled], b: &[Spelled]) -> Vec<(usize, usize)> {
+    let (n, m) = (a.len(), b.len());
+    // Numbers are quicker to compare than words.
+    let mut known = std::collections::HashMap::new();
+    let mut number = |s: &[Spelled]| -> Vec<usize> {
+        s.iter()
+            .map(|t| {
+                let next = known.len();
+                *known.entry(t.text.clone()).or_insert(next)
+            })
+            .collect()
+    };
+    let (x, y) = (number(a), number(b));
+    // How many of them are left from the i-th word of one and the j-th of the other.
+    let mut left = vec![0u16; (n + 1) * (m + 1)];
+    let at = |i: usize, j: usize| i * (m + 1) + j;
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            left[at(i, j)] = if x[i] == y[j] { left[at(i + 1, j + 1)] + 1 } else { left[at(i + 1, j)].max(left[at(i, j + 1)]) };
+        }
+    }
+    let mut pairs = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if x[i] == y[j] {
+            pairs.push((i, j));
+            (i, j) = (i + 1, j + 1);
+        } else if left[at(i + 1, j)] >= left[at(i, j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pairs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timing::estimate_line;
+
+    fn lines(all: &[(f64, &str)]) -> Lyrics {
+        let next = |i: usize| all.get(i + 1).map(|n| n.0);
+        let lines = all.iter().enumerate().map(|(i, (t, w))| estimate_line(w, *t, next(i))).collect();
+        Lyrics { lines, sync: crate::Sync::Line, source: String::new() }
+    }
+
+    const VERSE: [(f64, &str); 8] = [
+        (10.0, "Paper boats on a silver river"),
+        (13.0, "I let them go where the water goes"),
+        (16.5, "float on, float on"),
+        (20.0, "Every light in the harbour knows"),
+        (23.0, "how to sing you home"),
+        (27.0, "float on, float on"),
+        (30.0, "hold the morning in your hands"),
+        (34.0, "and we float on again"),
+    ];
+
+    #[test]
+    fn versions_are_compared_by_their_lines() {
+        let a = lines(&VERSE);
+        assert_eq!(apart(&a, &a), Some(Apart { by: 0.0, loose: 0.0 }));
+        // Later, spelled a little differently, a line split in two and another one missing.
+        let late = lines(&[
+            (11.2, "paper boats on a silver river!"),
+            (14.2, "I let them go"),
+            (15.0, "where the water goes"),
+            (17.7, "Float on, float on"),
+            (21.3, "every light in the harbor knows"),
+            (24.2, "how to sing you home"),
+            (31.2, "hold the mornin\u{2019} in your hands"),
+            (35.2, "and we float on again"),
+        ]);
+        let d = apart(&late, &a).unwrap();
+        assert!((d.by - 1.2).abs() < 0.05 && d.loose < 0.15, "{d:?}");
+        let back = apart(&a, &late).unwrap();
+        assert!((back.by + 1.2).abs() < 0.05, "{back:?}");
+        // The same words around a longer break.
+        let mut other = VERSE;
+        other[4..].iter_mut().for_each(|l| l.0 += 20.0);
+        assert!(apart(&lines(&other), &a).unwrap().loose > 5.0);
+        let song = lines(&[(1.0, "another song"), (2.0, "with other words in it"), (3.0, "about something else"), (4.0, "and no boats")]);
+        assert_eq!(apart(&song, &a), None);
+        assert_eq!(apart(&song, &Lyrics { lines: vec![], ..song.clone() }), None);
+    }
+
+    #[test]
+    fn scripts_without_spaces_are_compared_too() {
+        let a = lines(&[(1.0, "月が綺麗ですね"), (4.0, "川の上の紙の舟"), (7.0, "銀色の光の中"), (10.0, "また会える日まで")]);
+        let mut b = a.clone();
+        b.shift(0.8);
+        // Timed by the word, where the other is timed by the character.
+        for l in &mut b.lines {
+            let (first, text) = (l.words[0].clone(), l.text());
+            l.words = vec![Word { text, ..first }];
+        }
+        assert!((apart(&b, &a).unwrap().by - 0.8).abs() < 1e-6);
+        let same = b.clone();
+        mend(&mut b, &a);
+        assert_eq!(b, same);
+    }
+
+    #[test]
+    fn torn_words_are_mended() {
+        let right = lines(&[
+            (1.0, "The clock's run out, time's up, over"),
+            (4.0, "It's What's left; a way"),
+            (7.0, "and l'amour won't go away"),
+            (9.0, "you\u{2019}re"),
+        ]);
+        let mut torn = lines(&[
+            (2.0, "The clock s run out time s up over bloah!"),
+            (5.0, "it s what s left a way"),
+            (8.0, "and l amour ***\u{2019}t go a way"),
+            (9.5, "you re"),
+        ]);
+        let before = torn.clone();
+        mend(&mut torn, &right);
+        let text: Vec<_> = torn.lines.iter().map(|l| l.text()).collect();
+        assert_eq!(text, ["The clock's run out time's up over bloah!", "it's what's left a way", "and l'amour won't go away", "you\u{2019}re"]);
+        let (new, old) = (&torn.lines[0].words, &before.lines[0].words);
+        assert_eq!((new[1].start, new[1].end), (old[1].start, old[2].end));
+        assert_eq!(new[2], old[3]);
+        let (new, old) = (&torn.lines[1].words, &before.lines[1].words);
+        assert_eq!((new[1].start, new[1].end), (old[2].start, old[3].end));
+        // Nothing to learn.
+        let mut l = right.clone();
+        mend(&mut l, &right);
+        assert_eq!(l, right);
+        mend(&mut l, &before);
+        assert_eq!(l, right);
+        mend(&mut l, &Lyrics { lines: vec![], ..right.clone() });
+        assert_eq!(l, right);
+    }
+}

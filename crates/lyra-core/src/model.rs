@@ -85,4 +85,16 @@ impl Lyrics {
     pub fn text(&self) -> String {
         self.lines.iter().map(Line::text).collect::<Vec<_>>().join("\n")
     }
+
+    /// Everything later by so many seconds, or sooner.
+    pub fn shift(&mut self, by: f64) {
+        let spans = self.lines.iter_mut().flat_map(|l| {
+            let words = l.words.iter_mut().map(|w| (&mut w.start, &mut w.end));
+            words.chain(std::iter::once((&mut l.start, &mut l.end)))
+        });
+        for (start, end) in spans {
+            *start = (*start + by).max(0.0);
+            *end = (*end + by).max(*start + 0.01);
+        }
+    }
 }

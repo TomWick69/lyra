@@ -1,4 +1,4 @@
-//! Readers for the lyric formats Lyra meets: LRC, word-timed LRC, TTML and YRC.
+//! Readers for the lyric formats Lyra meets: LRC, word-timed LRC, TTML, YRC and Lyricsfile.
 
 use crate::model::{Line, Lyrics, Sync, Word};
 use crate::timing;
@@ -39,6 +39,9 @@ pub fn parse_any(text: &str, source: &str) -> Option<Lyrics> {
     }
     if text.starts_with('<') {
         return parse_ttml(text, source);
+    }
+    if text.lines().any(|l| l.starts_with("lines:")) && text.contains("start_ms:") {
+        return parse_lyricsfile(text, source);
     }
     let is_yrc = |l: &str| yrc_header(l.trim()).is_some_and(|(_, _, rest)| rest.starts_with('('));
     if text.lines().any(is_yrc) {
@@ -188,6 +191,127 @@ fn yrc_header(line: &str) -> Option<(f64, f64, &str)> {
     Some((a.trim().parse::<f64>().ok()? / 1000.0, b.trim().parse::<f64>().ok()? / 1000.0, rest))
 }
 
+/// Lyricsfile, the word-timed format of LRCLIB: a small and regular corner of YAML.
+pub fn parse_lyricsfile(text: &str, source: &str) -> Option<Lyrics> {
+    #[derive(Default)]
+    struct Item {
+        text: String,
+        start: Option<f64>,
+        end: Option<f64>,
+    }
+    let mut found: Vec<(Item, Vec<Item>)> = Vec::new();
+    let mut inside = false;
+    // How far in the keys of a line stand; those of its words stand further in.
+    let mut depth = 0;
+    let mut rows = text.lines().peekable();
+    let indent = |row: &str| row.len() - row.trim_start_matches(' ').len();
+    while let Some(row) = rows.next() {
+        let mut at = indent(row);
+        let mut body = row[at..].trim_end();
+        if body.is_empty() || body.starts_with('#') {
+            continue;
+        }
+        if at == 0 && !body.starts_with('-') {
+            inside = body.starts_with("lines:");
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        if let Some(rest) = body.strip_prefix("- ") {
+            body = rest.trim_start_matches(' ');
+            at += 2 + rest.len() - body.len();
+            match found.last_mut() {
+                Some((_, words)) if at > depth => words.push(Item::default()),
+                _ => {
+                    depth = at;
+                    found.push(Default::default());
+                }
+            }
+        }
+        let (Some((key, value)), Some((line, words))) = (body.split_once(':'), found.last_mut()) else { continue };
+        let item = if at <= depth { line } else if let Some(w) = words.last_mut() { w } else { continue };
+        let value = value.trim();
+        let seconds = value.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).map(|ms| ms / 1000.0);
+        match key {
+            "start_ms" => item.start = seconds,
+            "end_ms" => item.end = seconds,
+            "text" if value.starts_with(['|', '>']) => {
+                while let Some(more) = rows.next_if(|r| indent(r) > at) {
+                    item.text.push_str(more.trim());
+                    item.text.push(' ');
+                }
+            }
+            "text" => item.text = scalar(value),
+            _ => {}
+        }
+    }
+
+    let mut word_timed = false;
+    let mut lines = Vec::new();
+    for (i, (line, words)) in found.iter().enumerate() {
+        let timed: Vec<(f64, &Item)> = words.iter().filter_map(|w| Some((w.start?, w))).collect();
+        let Some(start) = timed.first().map(|w| w.0).or(line.start) else { continue };
+        let next = found[i + 1..].iter().filter_map(|l| l.0.start).find(|n| *n > start);
+        let end = line.end.filter(|e| *e > start).or(next);
+        if is_credit(&line.text, start) {
+            continue;
+        }
+        if timed.is_empty() {
+            lines.push(timing::estimate_line(&line.text, start, end));
+            continue;
+        }
+        word_timed = true;
+        // Pieces end in a space where the word does. Some tools leave all of those out.
+        let bare = line.text.trim().contains(' ') && !timed.iter().any(|(_, w)| w.text.contains(' '));
+        let tokens = (0..timed.len()).map(|k| {
+            let (from, w) = timed[k];
+            let to = w.end.or(timed.get(k + 1).map(|n| n.0)).unwrap_or_else(|| {
+                // Where the last word ends is often a guess, and too early to have been sung.
+                end.unwrap_or(from).max(from + 0.15 * timing::weight(&w.text))
+            });
+            (from, to.min(from + 4.0), w.text.clone() + if bare { " " } else { "" })
+        });
+        lines.push(Line { start, end: start, words: join_syllables(tokens.collect()), other_voice: false });
+    }
+    lines.retain(|l| !l.words.is_empty());
+    finish(lines, if word_timed { Sync::Word } else { Sync::Line }, source)
+}
+
+/// A YAML value on one row, always as text: a sung "yes" or "1999" is only that.
+fn scalar(s: &str) -> String {
+    let mut out = String::new();
+    if let Some(s) = s.strip_prefix('\'') {
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\'' && chars.next_if_eq(&'\'').is_none() {
+                break;
+            }
+            out.push(c);
+        }
+    } else if let Some(s) = s.strip_prefix('"') {
+        let mut chars = s.chars();
+        while let Some(c) = chars.next().filter(|c| *c != '"') {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            let code = match chars.next() {
+                Some('n' | 'r' | 't' | '_' | 'N' | 'L' | 'P') => Some(' '),
+                Some(k @ ('x' | 'u' | 'U')) => {
+                    let digits: String = chars.by_ref().take(if k == 'x' { 2 } else if k == 'u' { 4 } else { 8 }).collect();
+                    u32::from_str_radix(&digits, 16).ok().and_then(char::from_u32)
+                }
+                other => other,
+            };
+            out.extend(code);
+        }
+    } else {
+        out.push_str(s.split(" #").next().unwrap_or(s).trim_end());
+    }
+    out
+}
+
 /// TTML, as Apple Music and most word-timing tools write it.
 pub fn parse_ttml(text: &str, source: &str) -> Option<Lyrics> {
     let doc = roxmltree::Document::parse(text).ok()?;
@@ -311,6 +435,11 @@ fn join_syllables(tokens: Vec<(f64, f64, String)>) -> Vec<Word> {
 fn finish(mut lines: Vec<Line>, sync: Sync, source: &str) -> Option<Lyrics> {
     lines.sort_by(|a, b| a.start.total_cmp(&b.start));
     for line in &mut lines {
+        // Chinese files put wide brackets and commas around English words too.
+        if !line.words.iter().any(|w| w.text.chars().any(timing::is_unspaced)) {
+            let narrow = |c: char| if matches!(c, '\u{ff01}'..='\u{ff5e}') { char::from_u32(c as u32 - 0xfee0).unwrap_or(c) } else { c };
+            line.words.iter_mut().for_each(|w| w.text = w.text.chars().map(narrow).collect());
+        }
         if let (Some(first), Some(last)) = (line.words.first(), line.words.last()) {
             line.start = first.start;
             line.end = last.end.max(line.start + 0.1);
@@ -421,6 +550,13 @@ mod tests {
     }
 
     #[test]
+    fn wide_brackets_only_around_wide_letters() {
+        let l = parse_any("[1000,900](1000,300,0)（Ooh， (1300,300,0)no）\n[3000,900](3000,300,0)（月(3300,300,0)）", "t").unwrap();
+        let texts: Vec<_> = l.lines.iter().map(Line::text).collect();
+        assert_eq!(texts, ["(Ooh, no)", "（月）"]);
+    }
+
+    #[test]
     fn ttml_words_voices_and_skipped_roles() {
         let x = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>
         <p begin="1.0" end="3.0" ttm:agent="v1"><span begin="1.0" end="1.3">pa</span><span begin="1.3" end="1.5">per</span> <span begin="1.5" end="2.0">boats</span><span ttm:role="x-translation">nope</span></p>
@@ -432,8 +568,70 @@ mod tests {
     }
 
     #[test]
+    fn lyricsfile_words_quotes_and_gaps() {
+        let y = r#"version: '1.0'
+metadata:
+  title: 'Paper: Boats'
+  duration_ms: 200000
+lines:
+- text: Paper boats don't
+  start_ms: 14030
+  end_ms: 17670
+  words:
+  - text: 'Pa'
+    start_ms: 14030
+  - text: 'per '
+    start_ms: 14300
+  - text: 'boats '
+    start_ms: 14600
+    end_ms: 15000
+  - text: 'don''t'
+    start_ms: 15400
+- text: ''
+  start_ms: 18000
+  end_ms: 19000
+- text: "Say \"yes\" \u00e9"
+  start_ms: 20000
+  end_ms: 20900
+  words:
+  - text: "Say "
+    start_ms: 20000
+  - text: "\"yes\" "
+    start_ms: 20400
+  - text: "\u00e9"
+    start_ms: 20800
+- text: no
+  start_ms: 30000
+  end_ms: 31000
+  words: []
+plain: |-
+  - text: Paper boats don't
+    start_ms: 1
+"#;
+        let l = parse_any(y, "t").unwrap();
+        assert_eq!(l.sync, Sync::Word);
+        let texts: Vec<_> = l.lines.iter().map(Line::text).collect();
+        assert_eq!(texts, ["Paper boats don't", "Say \"yes\" é", "no"]);
+        let w = &l.lines[0].words;
+        assert_eq!(w.len(), 3);
+        assert!((w[0].end - 14.6).abs() < 1e-6 && (w[1].end - 15.0).abs() < 1e-6 && (w[2].end - 17.67).abs() < 1e-6);
+        // 100 ms is too short for the last one.
+        assert!(l.lines[1].end > 20.94 && l.lines[1].end < 21.5);
+    }
+
+    #[test]
+    fn lyricsfile_as_other_tools_might_write_it() {
+        let y = "lines:\n    - start_ms: 1000\n      end_ms: 3000\n      words:\n        - start_ms: 1000\n          text: float\n        - start_ms: 1500\n          text: on\n      text: float on\n\n    # a note\n    - text: >-\n        a long\n        line\n      start_ms: 5000\n    - words\n    - text: untimed\n";
+        let l = parse_any(y, "t").unwrap();
+        let texts: Vec<_> = l.lines.iter().map(Line::text).collect();
+        assert_eq!(texts, ["float on", "a long line"]);
+        assert_eq!(l.lines[0].words[1].start, 1.5);
+        assert!(parse_any("lines: []\nplain: 'start_ms: 1'", "t").is_none());
+    }
+
+    #[test]
     fn garbage_is_not_lyrics() {
-        for bad in ["", "   ", "no stamps here", "<tt", "[ar:only tags]", "[99999999999999999999,1]("] {
+        for bad in ["", "   ", "no stamps here", "<tt", "[ar:only tags]", "[99999999999999999999,1](", "lines:\n- \n  - x\nstart_ms:"] {
             assert!(parse_any(bad, "t").is_none(), "{bad:?}");
         }
     }

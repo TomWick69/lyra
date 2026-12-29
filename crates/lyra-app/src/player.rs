@@ -136,16 +136,22 @@ pub fn start(
     tx
 }
 
-/// A stand-in player for working on Lyra away from Windows: LYRA_PLAYER=1 plays
-/// the demo song as if Spotify did.
+/// A stand-in player for working on Lyra away from Windows: LYRA_PLAYER=1 plays the demo
+/// song as if Spotify did, and LYRA_PLAYER="Adele|Hello|295|60" a real one from its first minute on.
 #[cfg(not(windows))]
 fn pretend(events: Sender<Event>, wake: impl Fn(), commands: std::sync::mpsc::Receiver<Command>) {
-    if std::env::var_os("LYRA_PLAYER").is_some() {
+    if let Ok(song) = std::env::var("LYRA_PLAYER") {
+        let parts: Vec<&str> = song.split('|').collect();
+        let secs = |i: usize| parts.get(i).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        let track = match parts[..] {
+            [artist, title, ..] => Track { artist: artist.into(), title: title.into(), album: String::new(), duration: secs(2) },
+            _ => lyra_core::demo::track(),
+        };
         let mut p = Playing {
             kind: Kind::from_app("spotify"),
-            track: tidy(Kind::Spotify, lyra_core::demo::track()),
+            track: tidy(Kind::Spotify, track),
             playing: true,
-            position: 9.0,
+            position: if parts.len() > 1 { secs(3) } else { 9.0 },
             at: Instant::now(),
             shuffle: Some(false),
             repeat: Some(Repeat::All),

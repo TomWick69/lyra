@@ -7,6 +7,7 @@ use lyra_core::settings::Backdrop;
 use lyra_core::{demo, PlaybackClock, Settings, Song, Theme, Track};
 use lyra_engine::gpu::{self, Picture};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,6 +31,8 @@ pub struct Display {
 
 #[derive(Default)]
 pub struct Search {
+    /// The song lyrics are wanted for. Another may have begun by the time one is picked.
+    about: Track,
     pub title: String,
     pub artist: String,
     pub busy: bool,
@@ -38,8 +41,9 @@ pub struct Search {
 }
 
 pub enum Reply {
-    Lyrics(String, Outcome),
-    Results(Result<Vec<Found>, String>),
+    /// For which look-up they are, the last being the one that counts.
+    Lyrics(u64, Outcome),
+    Results(u64, Result<Vec<Found>, String>),
     /// The song it is for, which one it was, and its pixels and colours.
     Cover(String, u64, Option<(Vec<u8>, Theme)>),
     /// The listener's own picture, by its path.
@@ -54,6 +58,8 @@ type Cover = Option<(Arc<Vec<u8>>, Theme)>;
 const COVER_FADE: f32 = 0.9;
 /// Seconds before asking again when nobody could be reached, and the longest they grow to.
 const RETRY: [u64; 2] = [15, 240];
+/// Players can name a new song and still give the length of the last one, for so long.
+const SETTLING: Duration = Duration::from_secs(6);
 
 pub struct Model {
     pub settings: Settings,
@@ -75,6 +81,9 @@ pub struct Model {
     pub state: LyricState,
     /// When to look for lyrics again, and how long the wait was.
     retry: Option<(Instant, u64)>,
+    /// Goes up with every look-up, so that the threads of older ones can see they are late.
+    look: Arc<AtomicU64>,
+    searched: u64,
     pub clock: PlaybackClock,
     /// Cover pixels, square, and a number that goes up when they change.
     pub cover: Option<Arc<Vec<u8>>>,
@@ -132,6 +141,8 @@ impl Model {
             song_id: 0,
             state: LyricState::Idle,
             retry: None,
+            look: Default::default(),
+            searched: 0,
             clock: PlaybackClock::new(now),
             cover: None,
             cover_id: 0,
@@ -264,7 +275,7 @@ impl Model {
         let song = Song::new(&self.track, &demo::lyrics());
         self.set_song(song);
         self.state = LyricState::Ready("Built-in demo".into(), true);
-        self.retry = None;
+        self.settle();
         let cover = demo::cover(gpu::COVER as usize);
         let theme = Theme::from_cover(&cover);
         self.set_cover(Some((Arc::new(cover), theme)));
@@ -290,7 +301,7 @@ impl Model {
         self.key.clear();
         self.set_track(Track::default());
         self.state = LyricState::Idle;
-        self.retry = None;
+        self.settle();
         self.set_song(Song::default());
         self.set_cover(None);
     }
@@ -334,10 +345,16 @@ impl Model {
                     self.set_song(Song::default());
                     self.look_up();
                 } else {
-                    if p.track.duration > 0.0 {
-                        self.track.duration = p.track.duration;
-                    }
                     self.clock.report(p.position, p.at, p.playing, now);
+                    let length = p.track.duration;
+                    if length > 0.0 {
+                        let other = (length - self.track.duration).abs() > 2.0;
+                        self.track.duration = length;
+                        // They were looked for by the wrong length.
+                        if other && now.saturating_duration_since(self.track_at) < SETTLING {
+                            self.look_up();
+                        }
+                    }
                 }
                 self.playing = Some(p);
             }
@@ -415,18 +432,35 @@ impl Model {
             return;
         }
         self.state = LyricState::Looking;
-        self.retry = None;
+        self.settle();
         self.ask();
     }
 
+    /// What the song has now is what counts: nothing that is still being looked for.
+    fn settle(&mut self) {
+        self.look.fetch_add(1, Ordering::Relaxed);
+        self.retry = None;
+    }
+
     fn ask(&self) {
-        let (key, track, store) = (self.key.clone(), self.track.clone(), self.store.clone());
+        let (track, store, look) = (self.track.clone(), self.store.clone(), self.look.clone());
+        let n = look.load(Ordering::Relaxed);
         let words = self.settings.word_sources;
         let (tx, wake) = (self.reply_tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(Reply::Lyrics(key, store.find(&track, words)));
-            wake();
+            let send = |o: Outcome| {
+                let _ = tx.send(Reply::Lyrics(n, o));
+                wake();
+            };
+            send(store.find(&track, words, |l| send(Outcome::Found(l)), || look.load(Ordering::Relaxed) == n));
         });
+    }
+
+    /// Lists what else there is for the current song.
+    pub fn search_this(&mut self) {
+        let t = self.track.clone();
+        self.search = Search { title: t.title.clone(), artist: t.artist.clone(), about: t, ..Default::default() };
+        self.start_search();
     }
 
     pub fn start_search(&mut self) {
@@ -434,31 +468,42 @@ impl Model {
             title: self.search.title.trim().into(),
             artist: self.search.artist.trim().into(),
             album: String::new(),
-            duration: self.track.duration,
+            duration: self.search.about.duration,
         };
         if track.is_empty() {
             return;
         }
         self.search.busy = true;
         self.search.error = None;
-        let words = self.settings.word_sources;
+        self.searched += 1;
+        let (n, words) = (self.searched, self.settings.word_sources);
         let (tx, wake) = (self.reply_tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(Reply::Results(crate::lyrics::search(&track, words)));
+            let _ = tx.send(Reply::Results(n, crate::lyrics::search(&track, words)));
             wake();
         });
     }
 
-    /// Shows lyrics chosen by hand, now and next time.
+    /// Uses lyrics picked by hand, now and every time the song they were looked for plays.
     pub fn choose(&mut self, l: lyra_core::Lyrics) {
-        self.store.remember(&self.track, &l);
-        self.show(&l);
+        let about = self.search.about.clone();
+        self.store.choose(&about, &l);
+        if about.key() == self.key && !self.demo {
+            self.settle();
+            self.show(&l);
+            self.say("Using these lyrics for this song.");
+        } else {
+            self.say(format!("Kept for the next time {} plays.", about.title));
+        }
     }
 
     fn show(&mut self, l: &lyra_core::Lyrics) {
         self.state = LyricState::Ready(l.source.clone(), l.sync == lyra_core::Sync::Word);
         let song = Song::new(&self.track, l);
-        self.set_song(song);
+        // The same ones again do not begin again.
+        if *self.song != song {
+            self.set_song(song);
+        }
     }
 
     pub fn drop_file(&mut self, path: &Path) {
@@ -473,6 +518,7 @@ impl Model {
         }
         match self.store.adopt(&self.track, path) {
             Ok(l) => {
+                self.settle();
                 self.show(&l);
                 self.say("Your lyrics are now used for this song.");
             }
@@ -483,8 +529,11 @@ impl Model {
     pub fn on_replies(&mut self) {
         while let Ok(r) = self.reply_rx.try_recv() {
             match r {
-                Reply::Lyrics(key, outcome) if key == self.key && !self.demo => {
+                Reply::Lyrics(n, outcome) if n == self.look.load(Ordering::Relaxed) => {
                     let waited = self.retry.take().map_or(0, |r| r.1);
+                    if matches!(outcome, Outcome::None | Outcome::Instrumental) && !self.song.words.is_empty() {
+                        self.set_song(Song::default());
+                    }
                     match outcome {
                         Outcome::Found(l) => self.show(&l),
                         Outcome::None => self.state = LyricState::Missing,
@@ -517,7 +566,8 @@ impl Model {
                     }
                 }
                 Reply::Chosen(path) => self.use_picture(&path),
-                Reply::Results(r) => {
+                Reply::Results(n, _) if n != self.searched => {}
+                Reply::Results(_, r) => {
                     self.search.busy = false;
                     match r {
                         Ok(list) => self.search.results = list,
@@ -535,7 +585,7 @@ mod tests {
 
     fn model() -> Model {
         let dir = std::env::temp_dir().join(format!("lyra-model-{}-{:?}", std::process::id(), std::thread::current().id()));
-        let store = Store { web: false, ..Store::new(&dir) };
+        let store = Store { web: None, ..Store::new(&dir) };
         Model { store: Arc::new(store), ..Model::new(dir, Arc::new(|| {})) }
     }
 
@@ -570,10 +620,11 @@ mod tests {
         let mut m = model();
         m.on_player(Event::Playing(Some(playing("One", 5.0, true))));
         let l = demo::lyrics();
-        m.reply_tx.send(Reply::Lyrics("someone else".into(), Outcome::Found(l.clone()))).unwrap();
+        let n = m.look.load(Ordering::Relaxed);
+        m.reply_tx.send(Reply::Lyrics(n - 1, Outcome::Found(l.clone()))).unwrap();
         m.on_replies();
         assert!(m.song.words.is_empty());
-        m.reply_tx.send(Reply::Lyrics(m.key.clone(), Outcome::Found(l))).unwrap();
+        m.reply_tx.send(Reply::Lyrics(n, Outcome::Found(l))).unwrap();
         m.on_replies();
         assert!(!m.song.words.is_empty());
     }
@@ -654,7 +705,7 @@ mod tests {
         let mut m = model();
         m.on_player(Event::Playing(Some(playing("One", 5.0, true))));
         let offline = |m: &mut Model| {
-            m.reply_tx.send(Reply::Lyrics(m.key.clone(), Outcome::Offline("no route".into()))).unwrap();
+            m.reply_tx.send(Reply::Lyrics(m.look.load(Ordering::Relaxed), Outcome::Offline("no route".into()))).unwrap();
             m.on_replies();
         };
         settle(&mut m, |m| m.state == LyricState::Missing);
@@ -672,6 +723,57 @@ mod tests {
         // Another song starts afresh.
         m.on_player(Event::Playing(Some(playing("Two", 5.0, true))));
         assert!(m.retry.is_none() && m.state == LyricState::Looking);
+    }
+
+    #[test]
+    fn a_corrected_length_is_looked_up_again() {
+        let mut m = model();
+        // The title is new, the length still that of the song before.
+        m.on_player(Event::Playing(Some(playing("One", 0.0, true))));
+        settle(&mut m, |m| m.state == LyricState::Missing);
+        let say = |m: &mut Model, duration: f64| {
+            let mut p = playing("One", 0.5, true);
+            p.track.duration = duration;
+            m.on_player(Event::Playing(Some(p)));
+        };
+        say(&mut m, 100.6);
+        assert_eq!(m.state, LyricState::Missing);
+        say(&mut m, 200.0);
+        assert!(m.state == LyricState::Looking && m.track.duration == 200.0);
+        settle(&mut m, |m| m.state == LyricState::Missing);
+        // A live stream that grows is not asked about again and again.
+        m.track_at -= SETTLING;
+        say(&mut m, 300.0);
+        assert!(m.state == LyricState::Missing && m.track.duration == 300.0);
+    }
+
+    #[test]
+    fn a_pick_belongs_to_the_song_it_was_looked_for() {
+        let mut m = model();
+        m.on_player(Event::Playing(Some(playing("One", 5.0, true))));
+        m.search_this();
+        assert!(m.search.busy && m.search.title == "One");
+        m.reply_tx.send(Reply::Results(m.searched - 1, Ok(vec![]))).unwrap();
+        m.on_replies();
+        assert!(m.search.busy, "that was an answer to something else");
+        m.reply_tx.send(Reply::Results(m.searched, Err("closed".into()))).unwrap();
+        m.on_replies();
+        assert!(!m.search.busy && m.search.error.is_some());
+        // The next song begins before anything is picked.
+        m.on_player(Event::Playing(Some(playing("Two", 0.0, true))));
+        settle(&mut m, |m| m.state == LyricState::Missing);
+        m.choose(demo::lyrics());
+        assert!(m.state == LyricState::Missing && m.song.words.is_empty());
+        m.on_player(Event::Playing(Some(playing("One", 0.0, true))));
+        settle(&mut m, |m| matches!(m.state, LyricState::Ready(..)));
+        assert!(!m.song.words.is_empty());
+        // Picked for the song that plays: at once, whatever is still being looked for.
+        m.look_up();
+        let id = m.song_id;
+        m.search_this();
+        m.choose(demo::lyrics());
+        assert!(matches!(m.state, LyricState::Ready(..)) && m.song_id == id, "the same lyrics do not begin again");
+        std::fs::remove_dir_all(&m.dir).unwrap();
     }
 
     #[test]

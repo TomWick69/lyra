@@ -1,6 +1,7 @@
-//! Word times for lyrics that only say when each line starts.
+//! Word times for lyrics that only say when each line starts, and a judgement of those that
+//! come with them.
 
-use crate::model::{Line, Word};
+use crate::model::{Line, Lyrics, Word};
 
 /// Longest a syllable is assumed to last, in seconds. Without it, a line before
 /// an instrumental break would crawl across the whole break.
@@ -96,6 +97,19 @@ pub fn estimate_line(text: &str, start: f64, next: Option<f64>) -> Line {
     Line { start, end: start + length, words, other_voice: false }
 }
 
+/// Whether anyone could sing it like this. A program that lost its place while timing the
+/// words puts many of them on one spot.
+pub fn singable(l: &Lyrics) -> bool {
+    let (mut steps, mut rushed) = (0, 0);
+    for line in l.lines.iter().filter(|l| l.words.len() > 2) {
+        for w in line.words.windows(2) {
+            steps += 1;
+            rushed += (w[1].start - w[0].start < 0.07 * (weight(&w[0].text) * 0.8).max(1.0)) as usize;
+        }
+    }
+    rushed * 7 <= steps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +137,20 @@ mod tests {
         let t: Vec<_> = w.iter().map(|w| w.0.as_str()).collect();
         assert_eq!(t, ["月", "が", "綺", "麗、", "ね", "ok"]);
         assert!(w[4].1 && !w[0].1);
+    }
+
+    #[test]
+    fn nobody_sings_ten_words_at_once() {
+        let line = |i: usize| estimate_line("hold the morning in your hands", i as f64 * 3.0, Some(i as f64 * 3.0 + 3.0));
+        let good = Lyrics { lines: (0..8).map(line).collect(), sync: crate::Sync::Line, source: String::new() };
+        assert!(singable(&good));
+        let mut bad = good.clone();
+        for l in bad.lines.iter_mut().step_by(2) {
+            let start = l.start;
+            l.words.iter_mut().enumerate().for_each(|(i, w)| w.start = start + 0.03 * i as f64);
+        }
+        assert!(!singable(&bad));
+        bad.lines.clear();
+        assert!(singable(&bad));
     }
 }

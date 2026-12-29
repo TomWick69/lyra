@@ -19,7 +19,8 @@ egui-winit = { version = "0.38", default-features = false, features = ["clipboar
 glam = "0.30"
 bytemuck = "1"
 pollster = "0.4"
-serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 ureq = { version = "3", features = ["json"] }
 raw-window-handle = "0.6"
 

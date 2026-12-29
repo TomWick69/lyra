@@ -1498,6 +1498,7 @@ dependencies = [
  "lyra-engine",
  "pollster",
  "raw-window-handle",
+ "serde",
  "serde_json",
  "tray-icon",
  "ureq",

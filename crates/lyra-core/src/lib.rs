@@ -11,6 +11,7 @@ pub mod prepare;
 pub mod quick;
 pub mod settings;
 pub mod timing;
+pub mod versions;
 
 pub use clock::PlaybackClock;
 pub use model::{Line, Lyrics, Sync, Track, Word};

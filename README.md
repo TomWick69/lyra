@@ -48,8 +48,8 @@ All of them can be changed in Settings.
 ## Good to know
 
 - **The real lock screen.** Windows does not let apps draw on it. The stage and the screen saver take its place; neither guards the computer.
-- **Word timing.** Lyrics come from [LRCLIB](https://lrclib.net), which usually times whole lines, and from NetEase Cloud Music, which often times each word. When only lines are timed, Lyra estimates the words from their length. NetEase has no public API, so that source may stop working; it can be turned off in Settings.
-- **Privacy.** The title, artist, album and length of a song are sent to those two sites to find its lyrics. Music sync turns sound into one loudness number and keeps none of it. There is no account and no telemetry.
+- **Word timing.** Lyrics come from [LRCLIB](https://lrclib.net) and NetEase Cloud Music. Both time every word of many songs; for the others, Lyra estimates the words from their lines. It compares the versions it finds, so lyrics that were timed to another cut of the song are moved into place. NetEase has no public API, so that source may stop working; it can be turned off in Settings.
+- **Privacy.** The title, artist and length of a song are sent to those two sites to find its lyrics. Music sync turns sound into one loudness number and keeps none of it. There is no account and no telemetry.
 - **Files.** Settings, saved lyrics and your own lyrics are in `%APPDATA%\Lyra`.
 
 ## Build it

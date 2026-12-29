@@ -513,7 +513,12 @@ impl Text {
 
     /// An icon as opacity values, `px` square, for drawing outside the engine.
     pub fn icon_image(name: &'static str, px: usize) -> Vec<u8> {
-        let o = icon_outline(Icon { name, struck: false });
+        let mut o = icon_outline(Icon { name, struck: false });
+        // A few reach out of their square.
+        let reach = o.bounds().map_or(0.0, |(lo, hi)| lo.abs().max(hi.abs()).max_element());
+        if reach > 0.5 {
+            o.segs.iter_mut().flatten().for_each(|p| *p *= 0.5 / reach);
+        }
         let at = |v: usize| (v as f32 + 0.5) / px as f32 - 0.5;
         let mut out = Vec::with_capacity(px * px);
         for y in 0..px {
@@ -789,6 +794,17 @@ fn field(o: &Outline) -> Option<Bitmap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icons_fit_their_square() {
+        // This one reaches out to the left and the top.
+        let px = 64;
+        let i = Text::icon_image("music-notes", px);
+        let row = |y: usize| i[y * px..][..px].iter().filter(|a| **a > 200).count();
+        let column = |x: usize| (0..px).filter(|y| i[y * px + x] > 200).count();
+        assert!(row(0) < 8 && column(0) < 14, "{} {}", row(0), column(0));
+        assert!((0..px).any(|y| row(y) > 20));
+    }
 
     #[test]
     fn letters_line_up_and_ligatures_are_off() {

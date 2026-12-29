@@ -191,13 +191,13 @@ $i = Shot '9-black-stage'
 $c = $i.GetPixel([int]($w*0.25), [int]($h*0.8))
 Check 'the stage can be black' ($c.R -lt 12 -and $c.G -lt 12 -and $c.B -lt 12)
 Stop-Process -Id $a.Id -Force; Start-Sleep 1
-Change { param($s) $s.light.taskbar = 'Behind'; $s.stage.backdrop = 'Picture'; $s.stage.picture = "$here\cover.png"; $s.stage.blur = 0; $s.stage.face = 'Flip' }
+Change { param($s) $s.light.taskbar = 'Behind'; $s.stage.backdrop = 'Picture'; $s.stage.picture = "$here\cover.png"; $s.stage.blur = 0; $s.stage.opacity = 1; $s.stage.darkness = 0; $s.stage.face = 'Flip' }
 
 $a = Start-Process $lyra -ArgumentList '/s' -PassThru
 Start-Sleep 4
 $i = Shot '9-screen-saver'
 Check 'the screen saver runs' (-not $a.HasExited -and (Covered $i))
-Check 'with a picture of its own' ((Coloured $i ($w*0.6) ($h*0.6) ($w*0.95) ($h*0.95)) -gt 60)
+Check 'with a picture of its own' ((Coloured $i ($w*0.6) ($h*0.6) ($w*0.95) ($h*0.95)) -gt 2000)
 [W]::SetCursorPos(300, 300) | Out-Null; [W]::mouse_event(1, 60, 60, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200; [W]::mouse_event(1, 60, 60, 0, [IntPtr]::Zero)
 Start-Sleep 3
 Check 'moving the mouse ends it' $a.HasExited
