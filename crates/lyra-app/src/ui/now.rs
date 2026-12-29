@@ -39,7 +39,7 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
         t: cx.model.lyric_time(cx.now) + 0.016,
         wall: cx.wall,
         beat: if cx.model.demo { crate::app::demo_beat(cx.model.position(cx.now)) } else { cx.model.beat.level() },
-        clock: system::now().short(),
+        time: Some(system::now()),
         ..Default::default()
     };
     let ppp = ctx.pixels_per_point();

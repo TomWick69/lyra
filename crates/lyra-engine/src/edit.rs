@@ -116,16 +116,25 @@ impl Edit {
         self.shots.get(self.at(t)).map(|s| s.style)
     }
 
-    /// The style before the one that is on, that one, and how far the change has come, from 0 to 1.
-    pub fn change(&self, t: f64) -> Option<(usize, usize, f32)> {
+    /// Both sides of the cut that is on, or of the last one, and the seconds since its middle.
+    pub fn around(&self, t: f64) -> Option<(&Shot, &Shot, f64)> {
         let now = self.at(t);
         let shot = self.shots.get(now)?;
         let (from, to) = match self.shots.get(now + 1).filter(|n| t > n.from - n.cut.before()) {
             Some(next) => (shot, next),
             None => (&self.shots[now.max(1) - 1], shot),
         };
-        let x = (t - to.from + to.cut.before()) / (to.cut.before() + to.cut.after());
-        Some((from.style, to.style, x.clamp(0.0, 1.0) as f32))
+        Some((from, to, t - to.from))
+    }
+
+    /// The style before the one that is on, that one, and how far the change has come, from 0 to 1.
+    pub fn change(&self, t: f64) -> Option<(usize, usize, f32)> {
+        self.around(t).map(|(from, to, x)| (from.style, to.style, to.cut.come(x)))
+    }
+
+    /// How hard a cut hits, from 0 to 1, for whatever else goes along with it.
+    pub fn hit(&self, t: f64) -> f32 {
+        self.around(t).map_or(0.0, |(_, to, x)| to.cut.hit(x) * (0.55 + 0.45 * to.level))
     }
 
     /// What is to be seen at a time, the furthest away first.
@@ -284,7 +293,10 @@ pub fn numbers(ids: &[String]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lyra_core::{demo, parse, Track};
+    use crate::frame::{Moment, Reel};
+    use crate::soul::Lean;
+    use crate::{Director, Look};
+    use lyra_core::{demo, parse, Settings, Theme, Track};
 
     /// Verses and choruses of four lines, three seconds each, and somebody else in the third verse.
     fn song() -> Song {
@@ -405,6 +417,42 @@ mod tests {
             assert!(double < 7 * 40, "{double}");
         }
         assert!(Edit::default().legs(3.0).iter().all(|l| l.is_none()) && Edit::default().style(1.0).is_none());
+    }
+
+    /// The picture behind goes along with the words, and never jumps. The light knows of every cut.
+    #[test]
+    fn whatever_is_behind_goes_along() {
+        let s = song();
+        let look = Look::new(&Settings::default(), Theme::default());
+        let [a, b] = [3, 4].map(|seed| plan(&s, &Within::default(), "butter", &[], seed));
+        let m = Moment { size: (1920.0, 1080.0), ..Default::default() };
+        let far = |a: Lean, b: Lean| a.shift.distance(b.shift).max((a.close - b.close).abs());
+        let mut most = 0.0f32;
+        let mut before = Lean::default();
+        for k in 0..10500 {
+            let t = k as f64 * 0.01;
+            let now = Director::lean(&[Reel { edit: &a, t, cut: None }], &look, &m);
+            assert!(k == 0 || far(now, before) < 0.008, "{} at {t}", far(now, before));
+            most = most.max(far(now, Lean::default()));
+            before = now;
+        }
+        assert!(most > 0.04 && most < 0.25, "{most}");
+        for shot in &a.shots[1..] {
+            assert!(a.hit(shot.from) > 0.4 && a.hit(shot.from - 1.0) < 0.05 && a.hit(shot.from + 2.5) < 0.05);
+        }
+        // A cut that nobody planned begins where the old one was, and ends where the new one is.
+        for n in 0..7 {
+            let cut = Cut::by_hand(n, 0.6);
+            let t = 40.0;
+            let one = |edit| Director::lean(&[Reel { edit, t, cut: None }], &look, &m);
+            let both = |x: f64| {
+                let [was, is] = [(&a, true), (&b, false)].map(|(edit, leaves)| Reel { edit, t, cut: Some((cut, leaves, x)) });
+                let [there, back] = [[was, is], [is, was]].map(|reels| Director::lean(&reels, &look, &m));
+                assert!(far(there, back) < 1e-6);
+                there
+            };
+            assert!(far(both(-cut.before()), one(&a)) < 1e-4 && far(both(cut.after()), one(&b)) < 1e-4);
+        }
     }
 
     #[test]

@@ -298,6 +298,7 @@ mod tests {
     use super::*;
     use crate::canvas::Quad;
     use crate::frame::{Director, Look, Moment};
+    use crate::stage::Time;
     use lyra_core::{demo, parse, Settings, Theme, Track};
 
     fn draw_all(song: &Song, size: (f32, f32), times: impl Iterator<Item = f64> + Clone) {
@@ -306,7 +307,7 @@ mod tests {
             let mut look = Look::new(&Settings::default(), Theme::default());
             look.style = i;
             for t in times.clone() {
-                let m = Moment { t, wall: t, size, beat: 0.5, pointer: Some((size.0 * 0.5, size.1 * 0.5)), clock: "1:32".into(), floor: 0.0 };
+                let m = Moment { t, wall: t, size, beat: 0.5, pointer: Some((size.0 * 0.5, size.1 * 0.5)), time: Some(Time { hour: 1, minute: 32, second: 20.0, ..Default::default() }), floor: 0.0 };
                 for q in Director::draw(&mut text, song, &look, &m, 1.0) {
                     let ok = q.p.iter().flatten().chain(&q.uv).chain(&q.color).chain(&q.a).chain(&q.motion).all(|v| v.is_finite());
                     assert!(ok, "{} at {t}: {q:?}", s.id);
@@ -374,7 +375,7 @@ mod tests {
         let mut last: QuickMap<u64, Seen> = QuickMap::default();
         for n in 0..((to - from) / STEP) as usize {
             let t = from + n as f64 * STEP;
-            let m = Moment { t, wall: t, size, clock: "1:32".into(), ..Default::default() };
+            let m = Moment { t, wall: t, size, time: Some(Time { hour: 1, minute: 32, second: 20.0, ..Default::default() }), ..Default::default() };
             let d = Director::still(&mut text, song, &look, &m);
             let mut now: QuickMap<u64, Seen> = QuickMap::default();
             for s in &d.drew {

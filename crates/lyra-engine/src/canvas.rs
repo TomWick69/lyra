@@ -546,6 +546,11 @@ impl<'a> Canvas<'a> {
         self.text.line(font, text).width
     }
 
+    /// Whether a box of that size is a thing of its own, and not part of the scenery.
+    fn loose(&self, half: Vec2) -> bool {
+        self.camera.is_none() && half.x < self.size.x * 0.22 && half.y < self.size.y * 0.15
+    }
+
     pub fn rect(&mut self, center: Vec2, half: Vec2, look: RectLook) {
         let key = self.name();
         let mut look = look;
@@ -554,7 +559,7 @@ impl<'a> Canvas<'a> {
         if look.color[3].max(look.color2[3]) < 0.004 || half.x <= 0.0 || half.y <= 0.0 {
             return;
         }
-        let loose = self.camera.is_none() && half.x < self.size.x * 0.22 && half.y < self.size.y * 0.15;
+        let loose = self.loose(half);
         if self.ghost {
             return self.note(key, 0, center, loose);
         }
@@ -589,8 +594,9 @@ impl<'a> Canvas<'a> {
         if alpha < 0.004 || half.x <= 0.0 || half.y <= 0.0 {
             return;
         }
+        // Glass does not smear, so nobody asks where it was.
         if self.ghost {
-            return self.note(key, 0, center, false);
+            return;
         }
         // Its shadow falls a little below it.
         let out = half + Vec2::splat(rim * 2.4 + 2.0);
@@ -607,7 +613,7 @@ impl<'a> Canvas<'a> {
         };
         let first = self.quads.len();
         self.push(self.corners(center - out, vec2(out.x * 2.0, 0.0), vec2(0.0, out.y * 2.0)), q);
-        self.note(key, first, center, false);
+        self.note(key, first, center, self.loose(half));
     }
 
     /// A letter of glass on its way from one shape, at 0, to another, at 1. Either may be

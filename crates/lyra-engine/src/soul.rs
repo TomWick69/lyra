@@ -263,10 +263,10 @@ fn framing(i: usize, through: f32) -> View {
 
 /// The camera of an edit: it frames every phrase in its own way, never quite rests, and closes
 /// in on the words that count. It does more where more is going on.
-pub fn rig(f: &Frame, amount: f32) -> Carry {
+fn stand(f: &Frame, amount: f32) -> View {
     let phrases = &f.song.phrases;
     let now = phrases.partition_point(|p| p.start - 0.12 <= f.t).max(1) - 1;
-    let Some(p) = phrases.get(now) else { return Carry::NONE };
+    let Some(p) = phrases.get(now) else { return [0.0; 6] };
     let much = amount * lerp(0.72, 1.3, f.level);
     let settle = lerp(0.75, 0.38, f.level);
     let come = |k: usize| if k == 0 { 1.0 } else { in_out(f.since(phrases[k].start - 0.12) / settle) };
@@ -288,11 +288,43 @@ pub fn rig(f: &Frame, amount: f32) -> Carry {
     }
     v[0] += 0.008 * f.wave(0.37, 0.0) + 0.02 * f.beat;
     // Whatever comes together, nothing leaves the screen.
-    let close = 0.26 * (v[0] * much / 0.26).tanh();
-    let shift = vec2(v[1], v[2]) * much * f.size;
-    let [roll, yaw, pitch] = [v[3], v[4], v[5]].map(|a| 0.55 * (a * much / 0.55).tanh());
-    let flat = Affine2::from_scale_angle_translation(Vec2::splat(close.exp()), roll, f.center + shift);
+    let turn = |a: f32| 0.55 * (a * much / 0.55).tanh();
+    [0.26 * (v[0] * much / 0.26).tanh(), v[1] * much, v[2] * much, turn(v[3]), turn(v[4]), turn(v[5])]
+}
+
+/// What that camera does to the words.
+pub fn rig(f: &Frame, amount: f32) -> Carry {
+    let [close, x, y, roll, yaw, pitch] = stand(f, amount);
+    let flat = Affine2::from_scale_angle_translation(Vec2::splat(close.exp()), roll, f.center + vec2(x, y) * f.size);
     Carry::new(Mat3::from(flat * Affine2::from_translation(-f.center)) * turned(f.center, yaw, pitch, 0.0, f.size.y))
+}
+
+/// What a camera does to a picture far behind the words: the same, but less of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Lean {
+    /// How far across and down it moves, in shares of the screen.
+    pub shift: Vec2,
+    /// How much closer it comes, as a logarithm.
+    pub close: f32,
+}
+
+impl Lean {
+    pub fn of(f: &Frame, amount: f32) -> Lean {
+        let [close, x, y, _, yaw, pitch] = stand(f, amount);
+        Lean { shift: vec2(x, y) * 0.4 + vec2(yaw, pitch) * 0.05, close: close * 0.32 }
+    }
+
+    pub fn mix(self, o: Lean, t: f32) -> Lean {
+        Lean { shift: self.shift.lerp(o.shift, t), close: lerp(self.close, o.close, t) }
+    }
+
+    pub fn plus(self, o: Lean) -> Lean {
+        Lean { shift: self.shift + o.shift, close: self.close + o.close }
+    }
+
+    pub fn times(self, k: f32) -> Lean {
+        Lean { shift: self.shift * k, close: self.close * k }
+    }
 }
 
 #[cfg(test)]

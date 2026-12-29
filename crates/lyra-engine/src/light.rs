@@ -17,17 +17,28 @@ pub struct Runner {
 }
 
 impl Runner {
-    /// `level` is how loud the beat is now, 0 to 1.
-    pub fn step(&mut self, dt: f32, light: &Light, level: f32) {
+    /// `level` is how loud the beat is now, and `hit` how hard a cut to another style hits,
+    /// both from 0 to 1. The light rushes round with it.
+    pub fn step(&mut self, dt: f32, light: &Light, level: f32, hit: f32) {
         let dt = dt.clamp(0.0, 0.1);
-        let level = if light.motion == LightMotion::MusicSync { level } else { 0.0 };
+        let hit = if light.motion == LightMotion::Still { 0.0 } else { hit };
+        let level = swell(light, level, hit);
         // Up at once, down gently.
         let k = if level > self.level { 28.0 } else { 5.0 };
         self.level += (level - self.level) * (1.0 - (-k * dt).exp());
         // Half speed is once around every 2.2 seconds.
         let turns = (light.speed * 2.0).powi(2).clamp(0.05, 4.0) / 2.2;
-        self.phase = (self.phase + dt * turns * (1.0 + 0.5 * self.level)).fract();
+        self.phase = (self.phase + dt * turns * (1.0 + 0.5 * self.level + 2.5 * hit)).fract();
         self.time = (self.time + dt * (0.6 + light.speed)) % 3600.0;
+    }
+}
+
+/// How far the light swells with a beat and with a cut, which are both from 0 to 1.
+pub fn swell(light: &Light, level: f32, hit: f32) -> f32 {
+    match light.motion {
+        LightMotion::Still => 0.0,
+        LightMotion::Flow => hit * 0.8,
+        LightMotion::MusicSync => level.max(hit * 0.8),
     }
 }
 

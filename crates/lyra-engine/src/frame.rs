@@ -1,11 +1,11 @@
 //! One frame: which style draws, at what moment, with what look.
 
-use crate::canvas::{Canvas, Drawn, Quad, RectLook};
+use crate::canvas::{Canvas, Drawn, Glass, Quad, RectLook};
 use crate::cut::{Carry, Cut};
 use crate::ease::*;
 use crate::edit::Edit;
-use crate::soul::{handheld, rig, Mood};
-use crate::stage;
+use crate::soul::{handheld, rig, Lean, Mood};
+use crate::stage::{self, Time};
 use crate::styles::{self, Quiet, STYLES};
 use crate::text::{FontId, Text};
 use glam::{vec2, Vec2};
@@ -26,6 +26,8 @@ pub struct Look {
     pub position: (f32, f32),
     /// On the stage, where the words make room for a clock, if there is one.
     pub stage: Option<Option<ClockFace>>,
+    /// And there, how thick things made of glass are, if any are.
+    pub glass: Option<f32>,
     pub icons: bool,
     pub motion_blur: bool,
     pub shadow: f32,
@@ -47,6 +49,7 @@ impl Look {
             size: s.size,
             position: s.position,
             stage: None,
+            glass: None,
             icons: s.icons,
             motion_blur: s.motion_blur,
             shadow: s.shadow,
@@ -59,6 +62,7 @@ impl Look {
 
     pub fn on_stage(mut self, s: &settings::Stage) -> Look {
         self.stage = Some(s.clock.then_some(s.face));
+        self.glass = s.glass.then_some(s.thickness);
         self
     }
 
@@ -79,8 +83,8 @@ pub struct Moment {
     pub size: (f32, f32),
     pub beat: f32,
     pub pointer: Option<(f32, f32)>,
-    /// "1:32", for the styles that show the time.
-    pub clock: String,
+    /// The time of day, for the styles that show it.
+    pub time: Option<Time>,
     /// Pixels at the bottom that something else covers.
     pub floor: f32,
 }
@@ -98,10 +102,12 @@ pub struct Frame<'a> {
     pub icons: bool,
     pub beat: f32,
     pub pointer: Option<Vec2>,
-    pub clock: &'a str,
+    pub time: Option<Time>,
     pub floor: f32,
     /// How much is going on in this part of the song, from 0 to 1.
     pub level: f32,
+    /// What things may be made of where there is a picture behind them.
+    pub glass: Option<Glass>,
 }
 
 impl Frame<'_> {
@@ -167,6 +173,52 @@ impl Director {
         quads
     }
 
+    /// How the camera moves what is far behind the words, which is less than it moves them.
+    pub fn lean(reels: &[Reel], look: &Look, m: &Moment) -> Lean {
+        let mut all: Option<Lean> = None;
+        for r in reels {
+            let Some((from, to, x)) = r.edit.around(r.t) else { continue };
+            let [a, b] = [from, to].map(|shot| {
+                let l = Layer { song: &shot.song, style: shot.style, level: shot.level, t: r.t, cuts: [None; 2] };
+                let amount = STYLES[l.style].camera * look.camera * 2.0;
+                if amount > 0.0 { Lean::of(&Self::frame(&l, look, m, 0, 0.0), amount) } else { Lean::default() }
+            });
+            let now = a.mix(b, smooth(to.cut.come(x))).plus(to.cut.push(x, 1.6));
+            // In the order they are drawn, which is not always the one they are played in.
+            all = Some(match (all, r.cut) {
+                (Some(other), Some((cut, leaves, y))) => {
+                    let (was, is) = if leaves { (now, other) } else { (other, now) };
+                    was.mix(is, smooth(cut.come(y))).plus(cut.push(y, cut.after()))
+                }
+                _ => now,
+            });
+        }
+        all.unwrap_or_default()
+    }
+
+    /// Everything a style and its camera have to know, as it stood `back` seconds ago.
+    fn frame<'a>(l: &Layer<'a>, look: &Look, m: &'a Moment, font: FontId, back: f64) -> Frame<'a> {
+        let size = Vec2::from(m.size);
+        let place = look.place(l.style);
+        Frame {
+            t: l.t - back,
+            wall: m.wall - back,
+            size,
+            center: vec2(size.x, size.y - m.floor) * vec2(place.0, place.1),
+            em: (size.x * 0.066).min(size.y * 0.115) * look.size,
+            song: l.song,
+            theme: look.theme,
+            font,
+            icons: look.icons,
+            beat: m.beat,
+            pointer: m.pointer.map(|p| vec2(p.0, p.1)),
+            time: m.time,
+            floor: m.floor,
+            level: l.level,
+            glass: look.glass.map(|thick| stage::glass(&look.theme, thick, m.wall - back)),
+        }
+    }
+
     fn layer(text: &mut Text, l: &Layer, look: &Look, m: &Moment, alpha: f32) -> Vec<Quad> {
         if l.song.words.is_empty() || alpha < 0.004 || m.size.0 < 8.0 || m.size.1 < 8.0 {
             return Vec::new();
@@ -194,23 +246,8 @@ impl Director {
         // Half way it is hardly there; at the end nobody could miss it.
         c.fidget = look.fidget * (1.0 + 2.0 * look.fidget) * info.fidget;
         c.wall = m.wall - back;
-        let place = look.place(l.style);
-        let mut frame = Frame {
-            t: l.t - back,
-            wall: m.wall - back,
-            size,
-            center: vec2(size.x, size.y - m.floor) * vec2(place.0, place.1),
-            em: (size.x * 0.066).min(size.y * 0.115) * look.size,
-            song: l.song,
-            theme: look.theme,
-            font: c.text.font(&look.font),
-            icons: look.icons,
-            beat: m.beat,
-            pointer: m.pointer.map(|p| vec2(p.0, p.1)),
-            clock: &m.clock,
-            floor: m.floor,
-            level: l.level,
-        };
+        let font = c.text.font(&look.font);
+        let mut frame = Self::frame(l, look, m, font, back);
         let luck = Luck::new(l.song.luck);
         let own = if info.camera * look.camera > 0.0 { rig(&frame, info.camera * look.camera * 2.0) } else { Carry::NONE };
         // The words make way where the pointer is seen, not where it would be without a camera.
@@ -333,11 +370,13 @@ pub struct Scenery {
     /// Where the words are, as a share of the screen.
     pub words: (f32, f32),
     pub wall: f64,
+    /// How the camera moves it.
+    pub lean: Lean,
 }
 
 impl Scenery {
     pub fn colours(level: f32, wall: f64) -> Scenery {
-        Scenery { behind: Behind::Colours, blur: 1.0, level, darkness: 0.0, words: (0.5, 0.5), wall }
+        Scenery { behind: Behind::Colours, blur: 1.0, level, darkness: 0.0, words: (0.5, 0.5), wall, lean: Lean::default() }
     }
 
     pub fn draw(&self, c: &mut Canvas) {
@@ -350,7 +389,7 @@ impl Scenery {
                 p: [[0.0; 4]; 4],
                 uv: [0.0, 0.0, 1.0, 1.0],
                 color: [self.level, self.level, self.level, c.alpha],
-                color2: [0.0; 4],
+                color2: [self.lean.shift.x, self.lean.shift.y, self.lean.close, 0.0],
                 a: [time, self.blur, self.behind as u8 as f32, 0.0],
                 b: [self.darkness, self.words.0, self.words.1, 0.0],
                 motion: size.to_array(),

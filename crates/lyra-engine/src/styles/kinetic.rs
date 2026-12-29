@@ -260,7 +260,7 @@ pub fn visual(f: &Frame, c: &mut Canvas) {
 pub fn wall(f: &Frame, c: &mut Canvas) {
     let light = c.text.font("sans-light");
     let font = if f.font == c.text.font("sans") { light } else { f.font };
-    let f = &Frame { font, song: f.song, clock: f.clock, ..*f };
+    let f = &Frame { font, song: f.song, ..*f };
     let em = f.em * 0.72;
     let width = f.size.x * 0.62;
     let height = em * 1.24;

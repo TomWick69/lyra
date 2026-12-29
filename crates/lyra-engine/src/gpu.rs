@@ -10,7 +10,7 @@ use wgpu::util::DeviceExt;
 pub const COVER: u32 = 640;
 const SOFT: u32 = 24;
 /// Floats in what the shader knows about the whole picture.
-const GLOBALS: usize = 12;
+const GLOBALS: usize = 16;
 /// Fine enough that a dark, blurred picture has no steps in it.
 const HAZE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -331,8 +331,8 @@ impl Gpu {
         globals[..4].copy_from_slice(&[size.0, size.1, self.fade, self.atlas.width() as f32]);
         // Glass has to know what is behind it.
         globals[4..].copy_from_slice(&match back {
-            Some(q) => [q.a[0], q.a[1], q.a[2], q.color[0], q.b[0], q.b[1], q.b[2], 0.0],
-            None => [0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            Some(q) => [q.a[0], q.a[1], q.a[2], q.color[0], q.b[0], q.b[1], q.b[2], 0.0, q.color2[0], q.color2[1], q.color2[2], 0.0],
+            None => [0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         });
         let (buf, _) = slot.uniform.get_or_insert_with(|| self.uniform());
         self.queue.write_buffer(buf, 0, bytemuck::cast_slice(&globals));

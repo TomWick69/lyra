@@ -1,7 +1,8 @@
 //! The song as the screens of a phone: a chat, a run of payments, a stack of notifications.
 
 use super::*;
-use crate::canvas::RectLook;
+use crate::canvas::{Glass, RectLook};
+use crate::stage::{figures, Time};
 use glam::Affine2;
 
 pub const WHITE: Rgb = Rgb(1.0, 1.0, 1.0);
@@ -271,7 +272,7 @@ pub fn money(f: &Frame, c: &mut Canvas) {
     let song = f.song;
     let sans = c.text.font("sans");
     let feed = Feed::new(song);
-    let f = &Frame { em: f.em * 0.86, song: f.song, clock: f.clock, ..*f };
+    let f = &Frame { em: f.em * 0.86, song: f.song, ..*f };
     let em = f.em * 0.44;
     let card = f.em * 7.6;
     let left = f.center.x - card * 0.5;
@@ -373,13 +374,13 @@ pub fn notifications(f: &Frame, c: &mut Canvas) {
     let sans = c.text.font("sans");
     let medium = c.text.font("sans-medium");
     let feed = Feed::new(f.song);
-    let f = &Frame { em: f.em * 0.9, song: f.song, clock: f.clock, ..*f };
+    let f = &Frame { em: f.em * 0.9, song: f.song, ..*f };
     let em = f.em * 0.42;
     let card = f.em * 7.2;
     let top = f.center.y - f.em * 3.9;
     c.scope(940_000);
-    let clock = if f.clock.is_empty() { "9:41" } else { f.clock };
-    c.label(sans, clock, vec2(f.center.x, top + f.em * 0.9), f.em * 1.7, 0.5, Ink::new(f.theme.lyric).alpha(0.92));
+    let time = f.time.unwrap_or(Time { hour: 9, minute: 41, second: 30.0, ..Default::default() });
+    figures(c, &time, vec2(f.center.x, top + f.em * 0.9), f.em * 1.7, f.theme.lyric, f.glass.as_ref());
     let Some(now) = feed.last(f.t) else { return };
     c.shadow = 0.0;
     struct Alert {
@@ -424,10 +425,18 @@ pub fn notifications(f: &Frame, c: &mut Canvas) {
         let m = Affine2::from_translation(vec2(side * card * 0.55 * swiped, 0.0)) * about(mid, turn, size);
         c.with(m, |c| {
             c.scope(a.k * 64 + 1);
-            shadow(c, mid, half, em * 1.1, 0.32 * alpha);
-            let glass = f.theme.secondary.mix(Rgb(0.2, 0.2, 0.22), 0.72).mix(Rgb(0.1, 0.1, 0.11), back * 0.6);
-            c.rect(mid, half, RectLook::fill(glass.mix(WHITE, 0.07).a(0.95 * alpha)).to(glass.a(0.95 * alpha)).radius(em * 1.1));
-            c.rect(mid, half, RectLook::fill(WHITE.a(0.1 * alpha)).radius(em * 1.1).border(em * 0.05));
+            match f.glass {
+                Some(g) => {
+                    let shade = 0.12 + 0.4 * back;
+                    c.pane(mid, half, em * 1.1, em * 0.5, &Glass { frost: 0.8, milk: 0.1, shade, ..g }.alpha(alpha));
+                }
+                None => {
+                    shadow(c, mid, half, em * 1.1, 0.32 * alpha);
+                    let card = f.theme.secondary.mix(Rgb(0.2, 0.2, 0.22), 0.72).mix(Rgb(0.1, 0.1, 0.11), back * 0.6);
+                    c.rect(mid, half, RectLook::fill(card.mix(WHITE, 0.07).a(0.95 * alpha)).to(card.a(0.95 * alpha)).radius(em * 1.1));
+                    c.rect(mid, half, RectLook::fill(WHITE.a(0.1 * alpha)).radius(em * 1.1).border(em * 0.05));
+                }
+            }
             // What is on a card that lies under others does not show through between them.
             let ink = alpha * (1.0 - smooth((a.depth - 2.1) / 0.8));
             let art = vec2(mid.x - half.x + em * 1.65, mid.y);

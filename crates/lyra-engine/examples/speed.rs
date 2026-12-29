@@ -56,7 +56,7 @@ fn main() {
             let before = MADE.load(Ordering::Relaxed);
             for k in 0..frames {
                 let t = from + k as f64 / 60.0;
-                let m = Moment { t, wall: t, size: SIZE, beat: 0.4, clock: "1:32".into(), ..Default::default() };
+                let m = Moment { t, wall: t, size: SIZE, beat: 0.4, ..Default::default() };
                 let at = Instant::now();
                 quads = quads.max(Director::draw(&mut text, song, &look, &m, 1.0).len());
                 took.push(at.elapsed().as_secs_f64() * 1e6);
@@ -76,7 +76,7 @@ fn main() {
             text.uploads.clear();
             text = Text::new();
             g.time(&mut text, |text, t| {
-                let m = Moment { t, wall: t, size: SIZE, beat: 0.4, clock: "1:32".into(), ..Default::default() };
+                let m = Moment { t, wall: t, size: SIZE, beat: 0.4, ..Default::default() };
                 Director::draw(text, &short, &look, &m, 1.0)
             })
         });
@@ -126,7 +126,7 @@ fn main() {
                 here: 1.0, title: "Paper Boats", artist: "Lyra", before: ("", ""), age: 30.0, cover: 1.0, progress: Some(0.4), paused: 0.0,
             };
             let scene = stage::Scene {
-                size: SIZE, alpha: 1.0, settings: &settings, theme, time, wall: t, age: 30.0, art: 1.0, styles: (0, 0, 1.0), song: Some(song), hint: "",
+                size: SIZE, alpha: 1.0, settings: &settings, theme, time, wall: t, age: 30.0, art: 1.0, styles: (0, 0, 1.0), lean: Default::default(), hit: 0.0, song: Some(song), hint: "",
             };
             stage::behind(text, &scene)
         });

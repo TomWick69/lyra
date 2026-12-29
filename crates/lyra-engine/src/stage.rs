@@ -3,6 +3,7 @@
 use crate::canvas::{Canvas, Glass, Ink, Pose, RectLook};
 use crate::ease::*;
 use crate::frame::{Behind, Scenery};
+use crate::soul::Lean;
 use crate::styles::{Room, STYLES};
 use crate::text::{FontId, Shape, Text};
 use crate::Quad;
@@ -122,6 +123,11 @@ pub struct Scene<'a> {
     /// The style before this one, the one that is on, and how far the stage has come, from 0 to
     /// 1, in making room for the new one.
     pub styles: (usize, usize, f32),
+    /// How the camera moves the picture behind: [`Director::lean`](crate::Director::lean).
+    pub lean: Lean,
+    /// How hard a cut to another style hits just now, from 0 to 1: the picture flashes, and a
+    /// glint runs over the glass.
+    pub hit: f32,
     pub song: Option<Playing<'a>>,
     /// How to leave.
     pub hint: &'a str,
@@ -138,11 +144,32 @@ struct Made {
 
 impl Made {
     fn new(s: &Stage, theme: &Theme, wall: f64) -> Made {
-        let ink = Rgb::WHITE.mix(theme.lyric, 0.1);
-        // The light comes from the upper left, and wanders a little, so that the edges live.
-        let lamp = -2.15 + 0.45 * ((wall / 19.0).fract() as f32 * TAU).sin();
-        let glass = Glass { tint: ink, alpha: 1.0, milk: 0.22, frost: 0.0, thick: s.thickness, lamp, shade: 0.0, shadow: 0.35 };
-        Made { ink, tint: theme.lyric.mix(Rgb::WHITE, 0.12), glass: s.glass.then_some(glass) }
+        let glass = s.glass.then(|| glass(theme, s.thickness, wall));
+        Made { ink: ink(theme), tint: theme.lyric.mix(Rgb::WHITE, 0.12), glass }
+    }
+}
+
+fn ink(theme: &Theme) -> Rgb {
+    Rgb::WHITE.mix(theme.lyric, 0.1)
+}
+
+/// The glass everything on the stage is made of.
+pub(crate) fn glass(theme: &Theme, thick: f32, wall: f64) -> Glass {
+    // The light comes from the upper left, and wanders a little, so that the edges live.
+    let lamp = -2.15 + 0.45 * ((wall / 19.0).fract() as f32 * TAU).sin();
+    Glass { tint: ink(theme), alpha: 1.0, milk: 0.22, frost: 0.0, thick, lamp, shade: 0.0, shadow: 0.35 }
+}
+
+/// Hours and minutes for a style with a clock of its own, their middle at `at` on the baseline.
+pub(crate) fn figures(c: &mut Canvas, t: &Time, at: Vec2, em: f32, ink: Rgb, glass: Option<&Glass>) {
+    let font = c.text.font("sans");
+    let (was, is) = (t.before().short(), t.short());
+    let (was, is) = (signs(&was), signs(&is));
+    let bold = glass.map_or(0.0, boldness);
+    let row = Row { font, em, close: 1.3 * bold, space: 0.0, align: 0.5, from_end: true };
+    match glass {
+        Some(g) => row.flow(c, &was, &is, t.second, at, bold, g),
+        None => row.turn(c, &was, &is, t.second, at, ink),
     }
 }
 
@@ -176,10 +203,10 @@ pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
             Backdrop::Picture => Behind::Picture,
             _ => Behind::Cover,
         };
-        let level = g.opacity * smooth(art);
+        let level = g.opacity * smooth(art) * (1.0 + 0.4 * s.hit);
         let [a, b] = [old, new].map(|style| place(face, style));
         let words = (lerp(a.0, b.0, smooth(come)), lerp(a.1, b.1, smooth(come)));
-        Scenery { behind, blur: g.blur, level, darkness: g.darkness, words, wall: s.wall }.draw(&mut c);
+        Scenery { behind, blur: g.blur, level, darkness: g.darkness, words, wall: s.wall, lean: s.lean }.draw(&mut c);
     } else {
         c.rect(size * 0.5, size, RectLook::fill(BLACK.a(1.0)));
     }
@@ -196,7 +223,10 @@ pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
         let middle = if corner { x + room.x * 0.5 * u } else { x };
         (vec2(x, MARGIN * u), vec2(middle, (MARGIN + room.y * 0.5) * u), room.y)
     };
-    let made = Made::new(g, &s.theme, s.wall);
+    let mut made = Made::new(g, &s.theme, s.wall);
+    if let Some(g) = &mut made.glass {
+        g.lamp += 1.3 * s.hit;
+    }
     let faces = [old, new].map(|style| face_for(face, style));
     let opens = smooth((s.age - 0.1) / 0.6);
     let rise = Affine2::from_translation(vec2(0.0, -1.5 * u * (1.0 - out_quart((s.age - 0.1) / 0.9))));
@@ -418,7 +448,7 @@ fn dated(c: &mut Canvas, face: ClockFace, t: &Time, at: Vec2, u: f32, ink: Rgb) 
 
 /// How much is added to the strokes of glass figures, in ems: the thicker the glass, the more.
 fn boldness(g: &Glass) -> f32 {
-    0.015 + 0.04 * g.thick
+    0.015 + 0.03 * g.thick
 }
 
 /// The one letter of a sign, with its middle at `mid` on the baseline, for [`Canvas::glass`].
@@ -798,6 +828,8 @@ mod tests {
             age,
             art: 1.0,
             styles: (0, crate::styles::index(&settings.style), 1.0),
+            lean: Lean::default(),
+            hit: 0.0,
             song: Some(song),
             hint: "Press Esc",
         }

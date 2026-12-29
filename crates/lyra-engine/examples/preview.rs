@@ -149,7 +149,7 @@ fn main() {
             let mut sum = vec![0u32; (w * h * 4) as usize];
             for k in 0..sub {
                 let t = from + (i as f64 + k as f64 / open) / fps;
-                let m = frame::Moment { t, wall: t, size: (w as f32, h as f32), clock: clock(t).short(), ..Default::default() };
+                let m = frame::Moment { t, wall: t, size: (w as f32, h as f32), time: Some(clock(t)), ..Default::default() };
                 let mut quads = Vec::new();
                 if let Some(dim) = opt("dim") {
                     let mut c = Canvas::new(&mut text, glam::vec2(w as f32, h as f32));
@@ -177,6 +177,8 @@ fn main() {
                         age: t as f32,
                         art: 1.0,
                         styles: edit.change(t).unwrap_or((s, s, 1.0)),
+                        lean: Director::lean(&[Reel { edit: &edit, t, cut: None }], &look, &m),
+                        hit: edit.hit(t),
                         song: Some(playing),
                         hint: "",
                     };
@@ -187,7 +189,7 @@ fn main() {
                     _ => Director::draw(&mut text, &song, &look, &m, 1.0),
                 });
                 if flag("light") {
-                    run.step((1.0 / fps / open) as f32, &lsettings, 0.0);
+                    run.step((1.0 / fps / open) as f32, &lsettings, 0.0, edit.hit(t));
                     let mut c = Canvas::new(&mut text, glam::vec2(w as f32, h as f32));
                     let all = [glam::Vec2::ZERO, c.size];
                     light::draw(&mut c, &lsettings, [&theme; 2], &run, all, 1.0);

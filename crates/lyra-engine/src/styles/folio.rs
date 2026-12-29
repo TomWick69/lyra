@@ -554,7 +554,7 @@ pub fn reveal(f: &Frame, c: &mut Canvas) {
     let song = f.song;
     let sans = c.text.font("sans");
     let font = if f.font == sans { c.text.font("serif") } else { f.font };
-    let f = &Frame { font, song: f.song, clock: f.clock, ..*f };
+    let f = &Frame { font, song: f.song, ..*f };
     let Some(first) = song.lines.first() else { return };
     let room = (f.size.x * 0.64).min(f.em * 11.0);
     let left = f.center.x - room * 0.5;

@@ -1,8 +1,9 @@
 //! Cuts: the moves with which one part of a song makes way for the next. Both sides of a cut
 //! are finished layers, and one camera move carries the first away and brings the second.
 
-use crate::canvas::{grow, Drawn, Drew, Quad, IMAGE};
+use crate::canvas::{grow, Drawn, Drew, Quad, GLASS, IMAGE, PANE};
 use crate::ease::*;
+use crate::soul::Lean;
 use glam::{vec2, vec3, Affine2, Mat2, Mat3, Vec2};
 use std::f32::consts::TAU;
 
@@ -73,6 +74,12 @@ impl Carry {
             let w = depth(vec2(p[0], p[1]));
             (p[0], p[1], p[2]) = (to.x, to.y, p[2] * w);
         }
+        q.color[3] *= self.alpha;
+        // Glass is never out of focus, and has other things where the rest has its blur and its
+        // second colour.
+        if q.kind == GLASS || q.kind == PANE {
+            return;
+        }
         if q.blur > 0.0 {
             q.blur *= (self.m.determinant().abs() / (w * w * w)).sqrt();
         }
@@ -82,7 +89,6 @@ impl Carry {
             let down = vec2(q.p[3][0] - q.p[0][0], q.p[3][1] - q.p[0][1]);
             grow(q, across, down, (across.normalize_or_zero() + down.normalize_or_zero()) * self.blur * 2.0);
         }
-        q.color[3] *= self.alpha;
         if q.kind != IMAGE {
             q.color2[3] *= self.alpha;
         }
@@ -407,6 +413,35 @@ impl Cut {
             }
             _ => layer.carry(&whole),
         }
+    }
+
+    /// How far the cut has come `x` seconds after its middle, from 0 to 1.
+    pub fn come(&self, x: f64) -> f32 {
+        sat(((x + self.before()) / (self.before() + self.after())) as f32)
+    }
+
+    /// How hard it hits, from 0 to 1: all at once, and over in a second.
+    pub fn hit(&self, x: f64) -> f32 {
+        smooth(((x + 0.2) / 0.2) as f32) * (-3.2 * x.max(0.0) as f32).exp() * lerp(0.35, 1.0, self.strength)
+    }
+
+    /// How it pushes what is far behind the words. That gives way with the move, and is back
+    /// `long` seconds after the middle.
+    pub fn push(&self, x: f64, long: f64) -> Lean {
+        let much = smooth(((x + self.before()) / (self.before() * 1.25)) as f32) * (1.0 - smooth((x / long) as f32));
+        if much <= 0.0 {
+            return Lean::default();
+        }
+        let (across, close) = match self.how {
+            Move::Into => (0.0, 0.13),
+            Move::OutOf => (0.0, -0.1),
+            Move::Pan | Move::Turn => (1.0, 0.03),
+            Move::Slice => (0.5, 0.05),
+            Move::Roll | Move::Burst => (0.0, 0.09),
+            Move::Fall => (0.0, -0.05),
+            Move::Flip | Move::Focus => (0.0, 0.04),
+        };
+        Lean { shift: self.way * -0.04 * across, close }.times(much * lerp(0.3, 1.0, self.strength))
     }
 
     /// How far beyond the screen one side of the cut has to be drawn.

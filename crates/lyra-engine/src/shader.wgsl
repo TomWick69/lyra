@@ -4,9 +4,11 @@ struct Globals {
     fade: f32,
     atlas: f32,
     // The picture behind everything, for glass to be seen through: its time, its blur, which one
-    // it is, below 0 for none, and how bright. Then how dark it is, and where the words are.
+    // it is, below 0 for none, and how bright. Then how dark it is, and where the words are, and
+    // how the camera has moved it: across, down, and closer.
     back: vec4f,
     shade: vec4f,
+    lean: vec4f,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var atlas: texture_2d<f32>;
@@ -248,12 +250,15 @@ fn blurred(t: texture_2d<f32>, uv: vec2f, depth: f32) -> vec3f {
 
 // A picture that fills the screen, drifting a little, out of focus by `blur`. `hazy` is the
 // same picture with that done already.
-// `frost` blurs it further, for glass that is not clear.
-fn filling(t: texture_2d<f32>, hazy: texture_2d<f32>, p: vec2f, screen: vec2f, time: f32, blur: f32, frost: f32) -> vec3f {
+// `lean` is how the camera has moved it, and `frost` blurs it further, for glass that is not clear.
+fn filling(t: texture_2d<f32>, hazy: texture_2d<f32>, p: vec2f, lean: vec3f, screen: vec2f, time: f32, blur: f32, frost: f32) -> vec3f {
     let size = vec2f(textureDimensions(t, 0));
     let wide = screen.x / screen.y * size.y / size.x;
-    let part = select(vec2f(wide, 1.0), vec2f(1.0, 1.0 / wide), wide > 1.0) * (0.92 + 0.03 * sin(time * 0.6));
-    let uv = 0.5 + (p - 0.5) * part + (1.0 - part) * 0.25 * vec2f(sin(time * 0.4), cos(time * 0.5));
+    let part = select(vec2f(wide, 1.0), vec2f(1.0, 1.0 / wide), wide > 1.0) * (0.9 + 0.03 * sin(time * 0.6));
+    // However it moves, its own edges are never seen.
+    let half = min(part * 0.5 * exp(-lean.z), vec2f(0.5));
+    let mid = 0.5 + (1.0 - part) * 0.25 * vec2f(sin(time * 0.4), cos(time * 0.5)) - lean.xy * part;
+    let uv = clamp(mid, half, 1.0 - half) + (p - 0.5) * 2.0 * half;
     let deep = depth(t, blur);
     if frost > blur { return blurred(t, uv, depth(t, frost)); }
     // With at least four of its pixels to every one that is left of the picture.
@@ -273,19 +278,20 @@ fn fs_haze(@builtin(position) at: vec4f) -> @location(0) vec4f {
 }
 
 // The picture behind everything at `p`, a share of the screen. `how` is its time, its blur and
-// which one it is, `shade` how dark it is and where the words are.
-fn scenery(p: vec2f, how: vec3f, shade: vec3f, screen: vec2f, frost: f32) -> vec3f {
+// which one it is, `shade` how dark it is and where the words are, and `lean` how the camera has
+// moved it.
+fn scenery(p: vec2f, how: vec3f, shade: vec3f, lean: vec3f, screen: vec2f, frost: f32) -> vec3f {
     let time = how.x;
     let blur = how.y;
     let kind = how.z;
     var c: vec3f;
     if kind < 0.5 {
-        c = colours(p, time);
+        c = colours(0.5 + (p - 0.5) * exp(-lean.z) - lean.xy, time);
     } else if kind > 1.5 {
-        c = filling(picture, haze, p, screen, time, blur, frost);
+        c = filling(picture, haze, p, lean, screen, time, blur, frost);
     } else {
-        c = filling(cover, haze, p, screen, time, blur, frost);
-        if g.fade < 1.0 { c = mix(filling(old_cover, old_haze, p, screen, time, blur, frost), c, g.fade); }
+        c = filling(cover, haze, p, lean, screen, time, blur, frost);
+        if g.fade < 1.0 { c = mix(filling(old_cover, old_haze, p, lean, screen, time, blur, frost), c, g.fade); }
     }
     let grey = dot(c, LUMA);
     // Blur and shade both take some of the colour with them.
@@ -303,7 +309,7 @@ fn behind(at: vec2f, frost: f32) -> vec3f {
     let p = at / g.size;
     // On a black stage glass still has the colours of the cover in it.
     if g.back.z < -0.5 { return colours(p, 0.0) * 0.2; }
-    return scenery(p, g.back.xyz, g.shade.xyz, g.size, frost) * g.back.w;
+    return scenery(p, g.back.xyz, g.shade.xyz, g.lean.xyz, g.size, frost) * g.back.w;
 }
 
 // Thick glass with a round rim. `at` is the place in pixels, `deep` how far inside the edge it is
@@ -371,7 +377,7 @@ fn slab(p: vec2f, half: vec2f, r: f32) -> vec3f {
 }
 
 fn backdrop(v: V) -> vec3f {
-    return scenery(v.uv, v.a.xyz, v.b.xyz, v.m.xy, 0.0) * v.color.rgb + (noise(v.pos.xy) - 0.5) / 160.0;
+    return scenery(v.uv, v.a.xyz, v.b.xyz, v.color2.xyz, v.m.xy, 0.0) * v.color.rgb + (noise(v.pos.xy) - 0.5) / 160.0;
 }
 
 // How deep inside a letter of glass a place is, in texels, while it turns into another one.

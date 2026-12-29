@@ -641,13 +641,14 @@ impl Cx<'_> {
         let light = &settings.light;
         let beat = if real { m.beat.level() } else { crate::app::demo_beat(t) };
         let time = system::now();
+        let hit = edit.as_ref().map_or(0.0, |e| e.hit(t));
         // Without music the real light stands still, so the preview runs its own.
         let mut run = self.runner;
         if v.light && !m.is_playing() {
             let turns = (light.speed * 2.0).powi(2).clamp(0.05, 4.0) / 2.2;
             run.phase = (wall as f32 * turns).fract();
             run.time = (wall % 3600.0) as f32;
-            run.level = if light.motion == lyra_core::settings::LightMotion::MusicSync { beat } else { 0.0 };
+            run.level = lyra_engine::light::swell(light, beat, hit);
         }
         let demo = lyra_core::demo::track();
         let (track, done) = if real { (m.track.clone(), m.position(self.now) / m.duration().max(1.0)) } else { (demo, t / lyra_core::demo::LENGTH) };
@@ -667,6 +668,16 @@ impl Cx<'_> {
         let hover = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p));
         let ppp = ui.ctx().pixels_per_point();
         self.scene(ui, rect, |text, size| {
+            let moment = Moment {
+                t,
+                wall,
+                size: size.into(),
+                beat,
+                pointer: hover.filter(|_| !staged).map(|p| ((p.x - rect.left()) * ppp, (p.y - rect.top()) * ppp)),
+                time: Some(time),
+                floor: 0.0,
+            };
+            let reel = edit.as_ref().map(|edit| [Reel { edit, t, cut: None }]);
             let mut quads = match v.behind {
                 Backing::Stage => lyra_engine::stage::behind(text, &lyra_engine::stage::Scene {
                     size: size.into(),
@@ -678,6 +689,8 @@ impl Cx<'_> {
                     age,
                     art,
                     styles,
+                    lean: reel.as_ref().map_or(Default::default(), |r| Director::lean(r, &v.look, &moment)),
+                    hit,
                     song: Some(playing),
                     hint: "",
                 }),
@@ -688,17 +701,8 @@ impl Cx<'_> {
                 }
             };
             if v.words {
-                let moment = Moment {
-                    t,
-                    wall,
-                    size: size.into(),
-                    beat,
-                    pointer: hover.filter(|_| !staged).map(|p| ((p.x - rect.left()) * ppp, (p.y - rect.top()) * ppp)),
-                    clock: time.short(),
-                    floor: 0.0,
-                };
-                quads.extend(match &edit {
-                    Some(edit) => Director::film(text, &[Reel { edit, t, cut: None }], &v.look, &moment, 1.0),
+                quads.extend(match &reel {
+                    Some(reel) => Director::film(text, reel, &v.look, &moment, 1.0),
                     None => Director::draw(text, &song, &v.look, &moment, 1.0),
                 });
             }

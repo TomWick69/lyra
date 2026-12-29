@@ -14,6 +14,7 @@ use lyra_engine::cut::Move;
 use lyra_engine::ease::smooth;
 use lyra_engine::frame::{Moment, Reel};
 use lyra_engine::light::{self, Runner};
+use lyra_engine::soul::Lean;
 use lyra_engine::stage::{self, Playing, Scene};
 use lyra_engine::text::FACES;
 use lyra_engine::{styles, Cut, Director, Edit, Look, Quad, Text, STYLES};
@@ -596,15 +597,12 @@ impl App {
         toward(&mut self.paused_in, !playing, gently(0.25));
 
         // All of the song, since to begin listening takes a moment.
-        let hears = m.edit.styles().any(|i| STYLES[i].hears());
+        let hears = s.camera > 0.0 || m.edit.styles().any(|i| STYLES[i].hears());
         let listen = playing
             && !m.demo
             && (self.light_in > 0.0 && s.light.motion == LightMotion::MusicSync || self.lyrics_in > 0.0 && hears);
         m.beat.listen(listen);
         let beat = if m.demo { demo_beat(m.position(now)) } else if listen { m.beat.level() } else { 0.0 };
-        if self.light_in > 0.0 {
-            self.runner.step(dt, &s.light, beat);
-        }
         if playing || staged {
             self.wall += dt as f64;
         }
@@ -635,6 +633,11 @@ impl App {
             }
         }
         self.leaving.take_if(|l| l.since_middle(now) >= l.cut.after());
+        let cut = self.leaving.as_ref().map_or(0.0, |l| l.cut.hit(l.since_middle(now)));
+        let hit = if playing && self.lyrics_in > 0.0 { m.edit.hit(t).max(cut) } else { 0.0 };
+        if self.light_in > 0.0 {
+            self.runner.step(dt, &s.light, beat, hit);
+        }
         let plain = Reel { edit: &m.edit, t, cut: None };
         let (reels, styles) = match &self.leaving {
             None => (vec![plain], m.edit.change(t)),
@@ -642,14 +645,12 @@ impl App {
                 let x = l.since_middle(now);
                 let was = Reel { edit: &l.was.edit, t: l.was.t + ran(l.since), cut: Some((l.cut, true, x)) };
                 let is = Reel { cut: Some((l.cut, false, x)), ..plain };
-                let come = ((x + l.cut.before()) / (l.cut.before() + l.cut.after())) as f32;
-                let styles = l.was.edit.style(l.was.t).zip(m.edit.style(t)).map(|(a, b)| (a, b, come));
+                let styles = l.was.edit.style(l.was.t).zip(m.edit.style(t)).map(|(a, b)| (a, b, l.cut.come(x)));
                 (if l.cut.leaves_in_front() { vec![is, was] } else { vec![was, is] }, styles)
             }
         };
         let styles = styles.unwrap_or((look.style, look.style, 1.0));
         let time = system::now();
-        let clock = time.short();
         let fade = m.cover_fade(now);
         let song = Playing {
             here: self.song_in,
@@ -692,6 +693,17 @@ impl App {
             restack |= !o.shown;
             o.show(true);
             let size = o.size();
+            let local = pointer.map(|p| ((p.0 - o.area.at.0) as f32, (p.1 - o.area.at.1) as f32));
+            let on = |p: &(f32, f32)| p.0 >= 0.0 && p.1 >= 0.0 && p.0 < size.0 && p.1 < size.1;
+            let moment = Moment {
+                t,
+                wall: self.wall,
+                size,
+                beat,
+                pointer: local.filter(|p| !staged && on(p)),
+                time: Some(time),
+                floor: if staged { 0.0 } else { o.taskbar[3] },
+            };
             let scene = Scene {
                 size,
                 alpha: smooth(stage_a),
@@ -702,22 +714,13 @@ impl App {
                 age: stage_age,
                 art: self.art_in,
                 styles,
+                lean: if staged { Director::lean(&reels, &look, &moment) } else { Lean::default() },
+                hit,
                 song: (self.song_in > 0.0).then_some(song),
                 hint: if i == 0 { hint } else { "" },
             };
             let mut quads = if staged { stage::behind(&mut self.text, &scene) } else { Vec::new() };
             if words {
-                let local = pointer.map(|p| ((p.0 - o.area.at.0) as f32, (p.1 - o.area.at.1) as f32));
-                let on = |p: &(f32, f32)| p.0 >= 0.0 && p.1 >= 0.0 && p.0 < size.0 && p.1 < size.1;
-                let moment = Moment {
-                    t,
-                    wall: self.wall,
-                    size,
-                    beat,
-                    pointer: local.filter(|p| !staged && on(p)),
-                    clock: clock.clone(),
-                    floor: if staged { 0.0 } else { o.taskbar[3] },
-                };
                 let a = smooth(self.lyrics_in) * if staged { scene.alpha } else { s.opacity };
                 quads.extend(Director::film(&mut self.text, &reels, &look, &moment, a));
             }
