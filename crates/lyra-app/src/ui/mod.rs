@@ -523,6 +523,7 @@ impl egui_wgpu::CallbackTrait for Scene {
             e.slots.push(Default::default());
         }
         e.gpu.pipeline(self.format);
+        e.gpu.wait();
         e.gpu.prepare(&mut e.slots[self.slot], self.size, &self.quads);
         Vec::new()
     }

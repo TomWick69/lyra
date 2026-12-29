@@ -269,6 +269,10 @@ impl App {
 
     fn open_stage(&mut self) {
         if self.stage.is_none() {
+            // Right after the start, what is behind it and its glass may not be there yet.
+            if let Some(gfx) = &self.gfx {
+                gfx.engine.lock().unwrap().gpu.wait();
+            }
             self.stage = Some(Stage { since: Instant::now(), closing: None, pointer: system::pointer(), held: false });
             for o in &mut self.overlays {
                 o.show(true);
@@ -898,9 +902,9 @@ impl ApplicationHandler<Wake> for App {
             }
             WindowEvent::CursorMoved { .. } if self.start.saver => {
                 // Desks shake; a real move is more than a few pixels.
-                let from = self.stage.as_ref().and_then(|s| s.pointer);
-                if let (Some(a), Some(b)) = (from, system::pointer()) {
-                    if (a.0 - b.0).abs() + (a.1 - b.1).abs() > 12 {
+                if let (Some(s), Some(now)) = (&mut self.stage, system::pointer()) {
+                    let was = *s.pointer.get_or_insert(now);
+                    if (was.0 - now.0).abs() + (was.1 - now.1).abs() > 12 {
                         self.close_stage();
                     }
                 }

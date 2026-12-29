@@ -227,8 +227,10 @@ Check 'the screen saver runs' (-not $a.HasExited -and (Covered $i))
 for ($n = 0; ($seen = Coloured $i ($w*0.6) ($h*0.6) ($w*0.95) ($h*0.95)) -le 2000 -and $n -lt 8; $n++) { Start-Sleep 1; $i = Shot '9-screen-saver' }
 "coloured points of the picture: $seen, looked $n times more"
 Check 'with a picture of its own' ($seen -gt 2000)
+$timer.Restart()
 [W]::SetCursorPos(300, 300) | Out-Null; [W]::mouse_event(1, 60, 60, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200; [W]::mouse_event(1, 60, 60, 0, [IntPtr]::Zero)
-Start-Sleep 3
+while (-not $a.HasExited -and $timer.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 20 }
+"from a move of the mouse to the end of it: $($timer.ElapsedMilliseconds) ms"
 Check 'moving the mouse ends it' $a.HasExited
 Get-ChildItem $Out/*.txt | ForEach-Object { "--- $($_.Name)"; Get-Content $_ }
 
@@ -250,24 +252,26 @@ Agree 'the next song has its own colours' (Shot '9-next-song') 355
 Check 'and the next style in the list' ((Settings).style -eq 'karaoke')
 Stop-Process -Id $a.Id -Force; Start-Sleep 1
 
-# Another style with every part of a song. One of the two keeps to the middle, and the other
-# goes all over the screen.
+# Another style with every part of a song, and the same again when its chorus comes back. One
+# of the two keeps to the middle, and the other goes all over the screen.
 Stop-Process -Id $music.Id -Force; Start-Sleep 1
-Change { param($s) $s.style = 'karaoke'; $s.chain.change = 'Never'; $s.chain.styles = @('karaoke', 'wall'); $s.within.pick = 'Listed'; $s.light.on = $false }
+Change { param($s) $s.style = 'butter'; $s.chain.change = 'Never'; $s.chain.styles = @('butter', 'wall'); $s.within.pick = 'Listed'; $s.light.on = $false }
 function Outside($i) { (Coloured $i ($w*0.15) ($h*0.08) ($w*0.85) ($h*0.25)) + (Coloured $i ($w*0.15) ($h*0.75) ($w*0.85) ($h*0.92)) }
-$music = Play 'Paper Boats' 47 5
+$music = Play 'Two Rivers' 48 3
 $timer.Restart()
 $a = Start-Process $lyra -ArgumentList '--tray' -PassThru
 function Until($ms) { Start-Sleep -Milliseconds ([Math]::Max($ms - $timer.ElapsedMilliseconds, 1)) }
-Until 5000; $verse = Outside (Shot '9-verse')
+Until 5500; $verse = Outside (Shot '9-verse')
 # The cut itself, for someone to see.
-Until 7000; 1..12 | ForEach-Object { Shot "9-cut-$_" | Out-Null }
-Until 12500; $chorus = (1..4 | ForEach-Object { Start-Sleep -Milliseconds 300; Outside (Shot '9-chorus') } | Measure-Object -Maximum).Maximum
-Until 23000; $next = Outside (Shot '9-next-verse')
-"coloured points outside the middle: verse $verse, chorus $chorus, next verse $next"
-Check 'the chorus has another style' ($verse -lt 40 -and $chorus -gt 200)
-Check 'and the next verse has the first one again' ($next -lt 40)
-Check 'while the style that is set stays' ((Settings).style -eq 'karaoke')
+Until 7600; 1..12 | ForEach-Object { Shot "9-cut-$_" | Out-Null }
+Until 13000; $chorus = Outside (Shot '9-chorus')
+Until 23500; $next = Outside (Shot '9-next-verse')
+Until 34500; $again = Outside (Shot '9-chorus-again')
+"coloured points outside the middle: verse $verse, chorus $chorus, next verse $next, chorus again $again"
+Check 'the chorus has another style' ($verse -lt 100 -and $chorus -gt 1000)
+Check 'the next verse has not that one' ($next -lt 100)
+Check 'but the chorus has it again' ($again -gt 1000)
+Check 'while the style that is set stays' ((Settings).style -eq 'butter')
 Stop-Process -Id $a.Id -Force; Start-Sleep 1
 Change { param($s) $s.within.on = $false; $s.light.on = $true }
 

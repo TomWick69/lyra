@@ -38,13 +38,17 @@ pub struct Gpu {
     hazy: Option<(u32, u32, u32)>,
     changes: u32,
     hazer: wgpu::RenderPipeline,
-    pipelines: QuickMap<wgpu::TextureFormat, Pipelines>,
+    pipelines: QuickMap<wgpu::TextureFormat, [Pipeline; 3]>,
 }
 
-/// Everything but glass, and glass, which is there a little later.
-struct Pipelines {
-    plain: wgpu::RenderPipeline,
-    glass: Arc<OnceLock<wgpu::RenderPipeline>>,
+/// The shader's programs. The first is for all that lyrics need, and there before anything is
+/// drawn. The others come a little later.
+const PROGRAMS: [&str; 3] = ["fs", "fs_scenery", "fs_glass"];
+type Pipeline = Arc<OnceLock<wgpu::RenderPipeline>>;
+
+/// The one that draws `q`.
+fn program(q: &Quad) -> usize {
+    if q.is_glass() { 2 } else if q.kind == BACKDROP { 1 } else { 0 }
 }
 
 /// The album cover, sharp and blurred.
@@ -59,8 +63,8 @@ struct Cover {
 pub struct Slot {
     uniform: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     quads: Option<(wgpu::Buffer, usize)>,
-    /// Which of them are drawn at once, and whether those are of glass.
-    runs: Vec<(bool, Range<u32>)>,
+    /// Which of them are drawn at once, and by which program.
+    runs: Vec<(usize, Range<u32>)>,
 }
 
 impl Gpu {
@@ -291,17 +295,20 @@ impl Gpu {
         if self.pipelines.contains_key(&format) {
             return;
         }
-        let plain = make_pipeline(&self.device, &self.layout, &self.shader, "fs", format);
-        let glass = Arc::<OnceLock<_>>::default();
-        // It takes the driver a while, and only the stage needs it: nothing waits for it.
-        let (device, layout, shader, made) = (self.device.clone(), self.layout.clone(), self.shader.clone(), glass.clone());
-        std::thread::spawn(move || made.set(make_pipeline(&device, &layout, &shader, "fs_glass", format)));
-        self.pipelines.insert(format, Pipelines { plain, glass });
+        let made: [Pipeline; 3] = Default::default();
+        // Windows builds each of them every time, which takes it a while.
+        for (entry, made) in PROGRAMS.iter().zip(&made).skip(1) {
+            let (device, layout, shader, made) = (self.device.clone(), self.layout.clone(), self.shader.clone(), made.clone());
+            std::thread::spawn(move || made.set(make_pipeline(&device, &layout, &shader, entry, format)));
+        }
+        let _ = made[0].set(make_pipeline(&self.device, &self.layout, &self.shader, PROGRAMS[0], format));
+        self.pipelines.insert(format, made);
     }
 
-    /// Waits until things of glass can be drawn as well. Without this they are left out until then.
+    /// Waits until everything can be drawn. Without this, what is behind the stage and things of
+    /// glass are left out until they can.
     pub fn wait(&self) {
-        self.pipelines.values().for_each(|p| _ = p.glass.wait());
+        self.pipelines.values().flatten().for_each(|p| _ = p.wait());
     }
 
     pub fn prepare(&mut self, slot: &mut Slot, size: (f32, f32), quads: &[Quad]) {
@@ -321,9 +328,9 @@ impl Gpu {
         self.queue.write_buffer(buf, 0, bytemuck::cast_slice(&globals));
         slot.runs.clear();
         let mut from = 0;
-        for run in quads.chunk_by(|a, b| a.is_glass() == b.is_glass()) {
+        for run in quads.chunk_by(|a, b| program(a) == program(b)) {
             let to = from + run.len() as u32;
-            slot.runs.push((run[0].is_glass(), from..to));
+            slot.runs.push((program(&run[0]), from..to));
             from = to;
         }
         if quads.is_empty() {
@@ -352,8 +359,8 @@ impl Gpu {
         }
         pass.set_bind_group(0, group, &[]);
         pass.set_bind_group(1, &self.shared, &[]);
-        for (glass, run) in &slot.runs {
-            let Some(p) = (if *glass { p.glass.get() } else { Some(&p.plain) }) else { continue };
+        for (program, run) in &slot.runs {
+            let Some(p) = p[*program].get() else { continue };
             pass.set_pipeline(p);
             // Not every device can start in the middle of a buffer by itself.
             pass.set_vertex_buffer(0, buf.slice(run.start as u64 * std::mem::size_of::<Quad>() as u64..));

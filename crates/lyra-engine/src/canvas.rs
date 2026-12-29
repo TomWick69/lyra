@@ -929,7 +929,7 @@ impl Drawn {
 }
 
 impl Quad {
-    /// Glass is seen through, and has a program of its own on the graphics chip.
+    /// Whether it shows what is behind everything through itself.
     pub(crate) fn is_glass(&self) -> bool {
         self.kind == PANE || self.kind == GLASS
     }

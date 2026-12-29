@@ -525,17 +525,20 @@ fn fs(v: V) -> @location(0) vec4f {
     } else if kind < 3.5 {
         let l = light(v);
         return vec4f(l.rgb * l.a, l.a);
-    } else if kind < 4.5 {
-        let b = backdrop(v);
-        return vec4f(b * v.color.a, v.color.a);
     } else {
         return thread(v, dx, dy, unit) * in_band(v);
     }
     return vec4f(c.rgb * k, k) * in_band(v);
 }
 
-// Slabs and letters of glass. They have a program of their own, so that nothing else has to wait
-// for it.
+// What only the stage and the app's window need has programs of its own, so that lyrics on the
+// desktop never wait for them to be built. This one is for what is behind everything.
+@fragment
+fn fs_scenery(v: V) -> @location(0) vec4f {
+    return vec4f(backdrop(v) * v.color.a, v.color.a);
+}
+
+// And this one for slabs and letters of glass.
 @fragment
 fn fs_glass(v: V) -> @location(0) vec4f {
     let dx = dpdx(v.uv);
