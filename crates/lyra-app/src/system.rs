@@ -1,5 +1,6 @@
 //! The bits of Windows that no library covers.
 
+use lyra_engine::stage::Time;
 use std::path::PathBuf;
 use winit::window::Window;
 
@@ -21,15 +22,19 @@ pub use other::*;
 mod win {
     use super::*;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
     use windows::core::{w, BOOL, HSTRING, PCWSTR};
     use windows::Win32::Foundation::*;
     use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::System::Com::*;
     use windows::Win32::System::Power::*;
     use windows::Win32::System::Registry::*;
     use windows::Win32::System::Shutdown::LockWorkStation;
     use windows::Win32::System::SystemInformation::GetLocalTime;
     use windows::Win32::System::Threading::*;
-    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, ShellExecuteW, SIGDN_FILESYSPATH};
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     fn hwnd(w: &Window) -> Option<HWND> {
@@ -44,6 +49,8 @@ mod win {
     ///
     /// Overlays keep away from winit's own `set_visible` and `set_cursor_hittest`:
     /// either one rewrites the whole style, and would undo what is done here.
+    ///
+    /// Whoever calls this puts the window in its place afterwards.
     pub fn make_overlay(w: &Window, through: bool) {
         let Some(h) = hwnd(w) else { return };
         unsafe {
@@ -58,17 +65,54 @@ mod win {
             } else {
                 let _ = RemovePropW(h, w!("NonRudeHWND"));
             }
+            let _ = SetWindowPos(h, None, 0, 0, 0, 0, STAY | SWP_NOZORDER | SWP_FRAMECHANGED);
         }
-        raise(w);
     }
 
-    /// Back on top, without taking focus.
-    pub fn raise(w: &Window) {
-        if let Some(h) = hwnd(w) {
-            unsafe {
-                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED;
-                let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+    /// Changes only what is in front of what.
+    const STAY: SET_WINDOW_POS_FLAGS =
+        SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOACTIVATE.0 | SWP_NOOWNERZORDER.0);
+
+    /// In front of every other window, without taking focus. The taskbar can stay in front of it.
+    pub fn raise(w: &Window, behind_taskbar: bool) {
+        let Some(h) = hwnd(w) else { return };
+        let topmost = |h: HWND| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+        // While a full-screen app is open the taskbar is an ordinary window.
+        let bar = if behind_taskbar { taskbar_near(h).filter(|b| topmost(*b)) } else { None };
+        unsafe {
+            if let Some(bar) = bar {
+                // One that is not among the topmost would land just beneath them all.
+                if !topmost(h) {
+                    let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, STAY);
+                }
+                // Already there; saying so again would make both flicker.
+                if GetWindow(bar, GW_HWNDNEXT).ok() == Some(h) {
+                    return;
+                }
+                if SetWindowPos(h, Some(bar), 0, 0, 0, 0, STAY).is_ok() {
+                    return;
+                }
             }
+            let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, STAY);
+        }
+    }
+
+    /// The taskbar on the same display as a window.
+    fn taskbar_near(h: HWND) -> Option<HWND> {
+        unsafe {
+            let here = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+            let on = |b: &HWND| IsWindowVisible(*b).as_bool() && MonitorFromWindow(*b, MONITOR_DEFAULTTONEAREST) == here;
+            if let Some(b) = FindWindowW(w!("Shell_TrayWnd"), None).ok().filter(on) {
+                return Some(b);
+            }
+            let mut last = None;
+            while let Ok(b) = FindWindowExW(None, last, w!("Shell_SecondaryTrayWnd"), None) {
+                if on(&b) {
+                    return Some(b);
+                }
+                last = Some(b);
+            }
+            None
         }
     }
 
@@ -76,10 +120,9 @@ mod win {
     pub fn tuck(w: &Window, under: &Window) {
         if let (Some(h), Some(u)) = (hwnd(w), hwnd(under)) {
             unsafe {
-                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
                 // A window on top of all others cannot go under one that is not.
-                let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
-                let _ = SetWindowPos(h, Some(u), 0, 0, 0, 0, flags);
+                let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, STAY);
+                let _ = SetWindowPos(h, Some(u), 0, 0, 0, 0, STAY);
             }
         }
     }
@@ -102,15 +145,44 @@ mod win {
         }
     }
 
+    /// Whether this is the window in use. Nothing while the Start menu, the window switcher
+    /// or another passing part of Windows is.
+    pub fn in_use(w: &Window) -> Option<bool> {
+        const PASSING: [&str; 10] = [
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "Windows.UI.Core.CoreWindow",
+            "XamlExplorerHostIslandWindow",
+            "MultitaskingViewFrame",
+            "TaskSwitcherWnd",
+            "ForegroundStaging",
+            "ControlCenterWindow",
+            "TopLevelWindowForOverflowXamlIsland",
+            "NotifyIconOverflowWindow",
+        ];
+        let front = unsafe { GetForegroundWindow() };
+        if front.is_invalid() || PASSING.contains(&class(front).as_str()) {
+            return None;
+        }
+        Some(hwnd(w) == Some(front))
+    }
+
+    fn class(h: HWND) -> String {
+        let mut name = [0u16; 64];
+        let n = unsafe { GetClassNameW(h, &mut name) } as usize;
+        String::from_utf16_lossy(&name[..n])
+    }
+
     pub fn pointer() -> Option<(i32, i32)> {
         let mut p = POINT::default();
         unsafe { GetCursorPos(&mut p) }.ok().map(|_| (p.x, p.y))
     }
 
-    /// Pixels at the bottom of the window's screen taken by the taskbar.
-    pub fn taskbar(w: &Window) -> f32 {
-        let Some(h) = hwnd(w) else { return 0.0 };
-        monitor(h).map_or(0.0, |m| (m.rcMonitor.bottom - m.rcWork.bottom) as f32)
+    /// Pixels taken by the taskbar on each side of the window's display: left, top, right, bottom.
+    pub fn taskbar(w: &Window) -> [f32; 4] {
+        let Some(m) = hwnd(w).and_then(monitor) else { return [0.0; 4] };
+        let (all, free) = (m.rcMonitor, m.rcWork);
+        [free.left - all.left, free.top - all.top, all.right - free.right, all.bottom - free.bottom].map(|v| v.max(0) as f32)
     }
 
     fn monitor(h: HWND) -> Option<MONITORINFO> {
@@ -130,10 +202,7 @@ mod win {
             if pid == std::process::id() {
                 return None;
             }
-            let mut name = [0u16; 64];
-            let n = GetClassNameW(h, &mut name) as usize;
-            let class = String::from_utf16_lossy(&name[..n]);
-            if ["WorkerW", "Progman", "Shell_TrayWnd", "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "ForegroundStaging"].contains(&class.as_str()) {
+            if ["WorkerW", "Progman", "Shell_TrayWnd", "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "ForegroundStaging"].contains(&class(h).as_str()) {
                 return None;
             }
             // A maximised window with a title bar is not full screen.
@@ -175,26 +244,52 @@ mod win {
         }
     }
 
-    pub struct Now {
-        pub hour: u32,
-        pub minute: u32,
-        pub day: u32,
-        pub month: u32,
-        pub weekday: u32,
-        pub half_day: bool,
-    }
-
-    pub fn now() -> Now {
+    pub fn now() -> Time {
+        thread_local!(static HABITS: Cell<Option<(Instant, bool, bool)>> = const { Cell::new(None) });
+        // How the listener writes times and dates, looked up again now and then.
+        let known = HABITS.get().filter(|h| h.0.elapsed() < Duration::from_secs(10));
+        let (_, twelve, month_first) = known.unwrap_or_else(|| {
+            let read = |name| read_value(w!("Control Panel\\International"), name).unwrap_or_default();
+            let (time, date) = (read(w!("sShortTime")), read(w!("sShortDate")));
+            let new = (Instant::now(), !time.contains('H'), date.find('M') < date.find('d'));
+            HABITS.set(Some(new));
+            new
+        });
         let t = unsafe { GetLocalTime() };
-        let time = read_value(w!("Control Panel\\International"), w!("sShortTime")).unwrap_or_default();
-        Now {
+        Time {
             hour: t.wHour as u32,
             minute: t.wMinute as u32,
+            second: t.wSecond as f32 + t.wMilliseconds as f32 / 1000.0,
             day: t.wDay as u32,
             month: t.wMonth as u32,
             weekday: t.wDayOfWeek as u32,
-            half_day: !time.contains('H'),
+            twelve,
+            month_first,
         }
+    }
+
+    /// Lets the listener choose a picture. The answer comes from another thread.
+    pub fn choose_picture(owner: &Window, done: impl FnOnce(PathBuf) + Send + 'static) {
+        let owner = hwnd(owner).map(|h| h.0 as usize);
+        std::thread::spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let ask = || -> windows::core::Result<PathBuf> {
+                let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+                let kinds = COMDLG_FILTERSPEC { pszName: w!("Pictures"), pszSpec: w!("*.jpg;*.jpeg;*.png;*.webp;*.bmp") };
+                dialog.SetFileTypes(&[kinds])?;
+                dialog.SetTitle(w!("A picture for the stage"))?;
+                dialog.Show(owner.map(|h| HWND(h as _)))?;
+                let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                let path = String::from_utf16_lossy(name.as_wide());
+                CoTaskMemFree(Some(name.0 as _));
+                Ok(path.into())
+            };
+            let chosen = ask();
+            CoUninitialize();
+            if let Ok(path) = chosen {
+                done(path);
+            }
+        });
     }
 
     const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -219,11 +314,32 @@ mod win {
         }
     }
 
+    fn start_line(exe: &std::path::Path) -> String {
+        format!("\"{}\" --tray", exe.display())
+    }
+
     /// Starts Lyra with Windows, in the tray.
     pub fn start_with_windows(on: bool) -> bool {
         let Ok(exe) = std::env::current_exe() else { return false };
-        let line = format!("\"{}\" --tray", exe.display());
-        write_value(RUN, w!("Lyra"), on.then_some(line.as_str())) || !on
+        write_value(RUN, w!("Lyra"), on.then_some(start_line(&exe).as_str())) || !on
+    }
+
+    /// Windows still knows Lyra by the place and the version it had when these were turned on.
+    pub fn catch_up(data: &std::path::Path) {
+        let Ok(exe) = std::env::current_exe() else { return };
+        if exe.extension().is_some_and(|x| x.eq_ignore_ascii_case("scr")) {
+            return;
+        }
+        let line = start_line(&exe);
+        if read_value(RUN, w!("Lyra")).is_some_and(|old| old != line) {
+            write_value(RUN, w!("Lyra"), Some(&line));
+        }
+        // A copy keeps the time of the original.
+        let about = |p: &std::path::Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
+        let scr = data.join("Lyra.scr");
+        if is_screensaver() && about(&scr) != about(&exe) {
+            let _ = std::fs::copy(&exe, &scr);
+        }
     }
 
     /// Windows runs screen savers from a .scr file, which is this program renamed.
@@ -303,18 +419,10 @@ mod win {
 #[cfg(not(windows))]
 mod other {
     use super::*;
-    pub struct Now {
-        pub hour: u32,
-        pub minute: u32,
-        pub day: u32,
-        pub month: u32,
-        pub weekday: u32,
-        pub half_day: bool,
-    }
     pub fn make_overlay(w: &Window, through: bool) {
         let _ = w.set_cursor_hittest(!through);
     }
-    pub fn raise(_: &Window) {}
+    pub fn raise(_: &Window, _: bool) {}
     pub fn tuck(_: &Window, _: &Window) {}
     pub fn show(w: &Window, on: bool) {
         w.set_visible(on);
@@ -322,11 +430,14 @@ mod other {
     pub fn focus(w: &Window) {
         w.focus_window();
     }
+    pub fn in_use(_: &Window) -> Option<bool> {
+        None
+    }
     pub fn pointer() -> Option<(i32, i32)> {
         None
     }
-    pub fn taskbar(_: &Window) -> f32 {
-        0.0
+    pub fn taskbar(_: &Window) -> [f32; 4] {
+        [0.0; 4]
     }
     pub fn fullscreen_at() -> Option<(i32, i32)> {
         None
@@ -340,12 +451,19 @@ mod other {
         false
     }
     pub fn open_saver_settings() {}
-    pub fn now() -> Now {
-        Now { hour: 13, minute: 32, day: 22, month: 12, weekday: 2, half_day: true }
+    /// Always the same day, and starting at the same time, so that pictures can be compared.
+    pub fn now() -> Time {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let all = 32.0 * 60.0 + 20.0 + START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
+        let (minutes, second) = ((all / 60.0) as u32, all % 60.0);
+        let hour = (13 + minutes / 60) % 24;
+        Time { hour, minute: minutes % 60, second, day: 22, month: 12, weekday: 2, twelve: true, month_first: true }
     }
+    pub fn choose_picture(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}
     pub fn start_with_windows(_: bool) -> bool {
         true
     }
+    pub fn catch_up(_: &std::path::Path) {}
     pub fn set_screensaver(_: bool, _: &std::path::Path) -> Result<(), String> {
         Err("Screen savers are a Windows feature.".into())
     }
@@ -362,14 +480,4 @@ mod other {
     pub fn message(text: &str) {
         eprintln!("{text}");
     }
-}
-
-/// "1:32" and "Tue Dec 22".
-pub fn clock() -> (String, String) {
-    let n = now();
-    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let hour = if n.half_day { (n.hour + 11) % 12 + 1 } else { n.hour };
-    let month = MONTHS[(n.month as usize + 11) % 12];
-    (format!("{hour}:{:02}", n.minute), format!("{} {month} {}", DAYS[n.weekday as usize % 7], n.day))
 }

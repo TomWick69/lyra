@@ -17,13 +17,15 @@ pub enum Kind {
 impl Kind {
     pub fn from_app(id: &str) -> Kind {
         let id = id.to_lowercase();
-        const BROWSERS: [&str; 9] =
-            ["chrome", "msedge", "firefox", "308046b0af4a39cb", "brave", "opera", "vivaldi", "thebrowser", "zen"];
+        const BROWSERS: [&str; 8] =
+            ["chrome", "msedge", "firefox", "308046b0af4a39cb", "brave", "opera", "vivaldi", "thebrowser"];
+        // Too short a name to look for in the middle of others.
+        let zen = id.split(|c: char| !c.is_alphanumeric()).any(|p| p == "zen");
         if id.contains("spotify") {
             Kind::Spotify
         } else if id.contains("applemusic") || id.contains("appleinc") || id.contains("itunes") {
             Kind::AppleMusic
-        } else if BROWSERS.iter().any(|b| id.contains(b)) {
+        } else if zen || BROWSERS.iter().any(|b| id.contains(b)) {
             Kind::Browser
         } else {
             Kind::Other
@@ -193,6 +195,8 @@ mod windows_media {
     enum Msg {
         Command(Command),
         Changed,
+        /// The song's details, its cover perhaps among them.
+        Details,
     }
 
     pub fn run(events: Sender<Event>, wake: Box<dyn Fn() + Send + Sync>, commands: Receiver<Command>, browsers: bool) {
@@ -231,20 +235,29 @@ mod windows_media {
             let _ = changed.send(Msg::Changed);
             Ok(())
         }));
+        // Another player has begun.
+        let changed = tx.clone();
+        let _ = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = changed.send(Msg::Changed);
+            Ok(())
+        }));
 
-        let mut follow = Follow { browsers, watched: None, last_key: String::new(), art_for: String::new(), art_tries: 0, open: vec![], stamp: 0, since: Instant::now(), was_playing: false, resumed: None, running: vec![], looked: None, told: None, tx };
+        let mut follow = Follow { browsers, watched: None, last_key: String::new(), art_for: String::new(), art_tries: 0, art: None, open: vec![], stamp: 0, since: Instant::now(), was_playing: false, resumed: None, running: vec![], looked: None, told: None, tx };
         loop {
             follow.step(&manager, &send);
             let pause = if follow.told.as_ref().is_some_and(|t| t.playing) { 400 } else { 900 };
             match rx.recv_timeout(Duration::from_millis(pause)) {
                 Ok(Msg::Command(c)) => follow.command(&manager, c),
+                Ok(Msg::Details) => follow.look_at_cover_again(),
                 Ok(Msg::Changed) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             // Several notifications tend to arrive together.
             while let Ok(m) = rx.try_recv() {
-                if let Msg::Command(c) = m {
-                    follow.command(&manager, c);
+                match m {
+                    Msg::Command(c) => follow.command(&manager, c),
+                    Msg::Details => follow.look_at_cover_again(),
+                    Msg::Changed => {}
                 }
             }
         }
@@ -254,8 +267,11 @@ mod windows_media {
         browsers: bool,
         watched: Option<(Session, [i64; 3], String)>,
         last_key: String,
+        /// The song whose cover is settled, and how often it was asked for.
         art_for: String,
         art_tries: u32,
+        /// The cover sent last, and the song it was for.
+        art: Option<(String, Arc<Vec<u8>>)>,
         open: Vec<Kind>,
         /// The player's own time stamp on its last position.
         stamp: i64,
@@ -340,7 +356,9 @@ mod windows_media {
                     let _ = tx.send(Msg::Changed);
                 }
             };
-            let (a, b, c) = (ping(&self.tx), ping(&self.tx), ping(&self.tx));
+            let details = self.tx.clone();
+            let a = move || drop(details.send(Msg::Details));
+            let (b, c) = (ping(&self.tx), ping(&self.tx));
             let tokens = [
                 s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| { a(); Ok(()) })).unwrap_or(0),
                 s.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| { b(); Ok(()) })).unwrap_or(0),
@@ -406,17 +424,35 @@ mod windows_media {
                     return;
                 }
             }
-            // Covers often turn up a moment after the title does.
+            // Covers often turn up a moment after the title does. Until then some players still
+            // hand out the last song's, which is only right when it stays that way: on one album.
             if self.art_for != key && self.art_tries < 12 {
                 self.art_tries += 1;
-                if let Ok(bytes) = art(&s) {
-                    self.art_for = key.clone();
-                    send(Event::Art(key, Some(Arc::new(bytes))));
-                } else if self.art_tries == 12 {
-                    self.art_for = key.clone();
-                    send(Event::Art(key, None));
+                match art(&s) {
+                    Ok(bytes) => {
+                        let sent = self.art.as_ref().filter(|a| *a.1 == bytes).map(|a| &a.0);
+                        if sent == Some(&key) {
+                            self.art_for = key;
+                        } else if sent.is_none() || self.art_tries >= 5 {
+                            let bytes = Arc::new(bytes);
+                            self.art_for = key.clone();
+                            self.art = Some((key.clone(), bytes.clone()));
+                            send(Event::Art(key, Some(bytes)));
+                        }
+                    }
+                    Err(_) if self.art_tries == 12 && self.art.as_ref().is_none_or(|a| a.0 != key) => {
+                        self.art_for = key.clone();
+                        send(Event::Art(key, None));
+                    }
+                    Err(_) => {}
                 }
             }
+        }
+
+        /// A better cover may have replaced the one that was sent.
+        fn look_at_cover_again(&mut self) {
+            self.art_for.clear();
+            self.art_tries = self.art_tries.min(4);
         }
 
         fn read(&mut self, s: &Session, kind: Kind) -> windows::core::Result<Playing> {
@@ -531,6 +567,8 @@ mod tests {
         assert_eq!(Kind::from_app("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App"), Kind::AppleMusic);
         assert_eq!(Kind::from_app("MSEdge"), Kind::Browser);
         assert_eq!(Kind::from_app("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"), Kind::Other);
+        assert_eq!(Kind::from_app("Zen.exe"), Kind::Browser);
+        assert_eq!(Kind::from_app("com.sleep.zenmusic"), Kind::Other);
     }
 
     #[test]

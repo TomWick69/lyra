@@ -1,10 +1,10 @@
 //! The glow around the screen.
 
 use super::*;
-use lyra_core::settings::{LightColors, LightMotion};
+use lyra_core::settings::{LightColors, LightMotion, Taskbar};
 
 pub fn page(ui: &mut Eui, cx: &mut Cx) {
-    let v = Preview { look: cx.look(), words: false, light: true, clock: false, backdrop: 0.05, radius: 14.0 };
+    let v = Preview { look: cx.look(), words: false, light: true, behind: Backing::Desktop(0.07) };
     let about = "A band of light that runs around your screen while music plays. Clicks go through it.";
     look::pinned(ui, cx, "Edge light", about, v, |ui, cx| {
         let skin = cx.skin;
@@ -37,7 +37,13 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
         });
         group(ui, "When and where", |ui| {
             switch_row(ui, cx, "Keep it on without music", "", &mut l.always);
-            switch_row(ui, cx, "Stop above the taskbar", "", &mut l.avoid_taskbar);
+            row(ui, "At the taskbar", match l.taskbar {
+                Taskbar::Behind => "The light runs beneath it, like something shining behind it.",
+                Taskbar::Over => "The light runs over it.",
+                Taskbar::Beside => "The light keeps to the rest of the screen.",
+            }, 290.0, |ui| {
+                choice(ui, &skin, &mut l.taskbar, &[(Taskbar::Behind, "Behind it"), (Taskbar::Over, "Over it"), (Taskbar::Beside, "Clear of it")])
+            });
             displays(ui, cx, &mut s.light_hidden_displays);
         });
         if s != cx.model.settings {

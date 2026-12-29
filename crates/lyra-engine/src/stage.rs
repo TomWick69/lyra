@@ -1,0 +1,704 @@
+//! The stage: a full screen for the lyrics, with the time and the song around them.
+
+use crate::canvas::{Canvas, Ink, Pose, RectLook};
+use crate::ease::*;
+use crate::frame::{Behind, Scenery};
+use crate::styles::{self, Room, STYLES};
+use crate::text::{FontId, Text};
+use crate::Quad;
+use glam::{vec2, Affine2, Vec2};
+use lyra_core::icons::Icon;
+use lyra_core::settings::{Backdrop, ClockFace};
+use lyra_core::{Rgb, Settings, Theme};
+use std::f32::consts::{PI, TAU};
+
+const BLACK: Rgb = Rgb(0.0, 0.0, 0.0);
+/// Free space around the edges of the screen. All sizes here are in hundredths of its shorter side.
+const MARGIN: f32 = 5.0;
+
+/// The time of day, and how the listener writes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Time {
+    pub hour: u32,
+    pub minute: u32,
+    /// Seconds into the minute.
+    pub second: f32,
+    pub day: u32,
+    /// From 1, January.
+    pub month: u32,
+    /// From 0, Sunday.
+    pub weekday: u32,
+    /// Counts to twelve, twice a day.
+    pub twelve: bool,
+    /// "December 22", not "22 December".
+    pub month_first: bool,
+}
+
+impl Time {
+    /// "1:32".
+    pub fn short(&self) -> String {
+        format!("{}:{:02}", self.shown_hour(), self.minute)
+    }
+
+    fn shown_hour(&self) -> u32 {
+        if self.twelve { (self.hour + 11) % 12 + 1 } else { self.hour }
+    }
+
+    /// What the clock showed until this minute began.
+    fn before(&self) -> Time {
+        let m = (self.hour * 60 + self.minute + 24 * 60 - 1) % (24 * 60);
+        Time { hour: m / 60, minute: m % 60, ..*self }
+    }
+
+    fn weekday(&self) -> &'static str {
+        const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        DAYS[self.weekday as usize % 7]
+    }
+
+    /// "22 December".
+    fn day(&self) -> String {
+        const MONTHS: [&str; 12] = [
+            "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+            "November", "December",
+        ];
+        let month = MONTHS[(self.month as usize + 11) % 12];
+        if self.month_first { format!("{month} {}", self.day) } else { format!("{} {month}", self.day) }
+    }
+
+    /// "Tuesday 22 December".
+    pub fn date(&self) -> String {
+        format!("{}{} {}", self.weekday(), if self.month_first { "," } else { "" }, self.day())
+    }
+
+    /// "one thirty-two", in the pieces that change.
+    fn spoken(&self) -> Vec<&'static str> {
+        const ONES: [&str; 20] = [
+            "o’clock", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+            "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+        ];
+        const TENS: [[&str; 2]; 4] = [["twenty", "twenty-"], ["thirty", "thirty-"], ["forty", "forty-"], ["fifty", "fifty-"]];
+        let mut all = vec![ONES[(self.hour as usize + 11) % 12 + 1]];
+        match self.minute as usize {
+            m @ 1..=9 => all.extend(["oh", ONES[m]]),
+            m if m < 20 => all.push(ONES[m]),
+            m if m % 10 == 0 => all.push(TENS[(m / 10 - 2) % 4][0]),
+            m => all.extend([TENS[(m / 10 - 2) % 4][1], ONES[m % 10]]),
+        }
+        all
+    }
+}
+
+/// The song in the corner.
+#[derive(Clone, Copy, Debug)]
+pub struct Playing<'a> {
+    /// How much of it there is, from 0 to 1: it comes and goes with the music.
+    pub here: f32,
+    pub title: &'a str,
+    pub artist: &'a str,
+    /// The song before this one, which may still be on its way out.
+    pub before: (&'a str, &'a str),
+    /// Seconds since one gave way to the other.
+    pub age: f32,
+    /// How much there is of its cover, from 0, none, to 1.
+    pub cover: f32,
+    /// From 0 to 1, or nothing when nobody says how long it is.
+    pub progress: Option<f32>,
+    /// From 0, playing, to 1, paused.
+    pub paused: f32,
+}
+
+pub struct Scene<'a> {
+    pub size: (f32, f32),
+    pub alpha: f32,
+    pub settings: &'a Settings,
+    pub theme: Theme,
+    pub time: Time,
+    /// Seconds that never stop, for what drifts.
+    pub wall: f64,
+    /// Seconds since the stage opened.
+    pub age: f32,
+    /// How much there is of the picture behind, from 0, none, to 1.
+    pub art: f32,
+    pub song: Option<Playing<'a>>,
+    /// How to leave.
+    pub hint: &'a str,
+}
+
+/// The clock that goes with the settings: a style that needs the whole screen gets the small one.
+fn face_for(s: &Settings) -> Option<ClockFace> {
+    let style = &STYLES[styles::index(&s.style)];
+    // Notifications come with a clock of their own.
+    if !s.stage.clock || style.id == "notifications" {
+        return None;
+    }
+    Some(if style.room == Room::Whole { ClockFace::Small } else { s.stage.face })
+}
+
+/// Where the middle of the lyrics goes on the stage, as a share of the screen.
+pub fn place(s: &Settings) -> (f32, f32) {
+    match face_for(s) {
+        None | Some(ClockFace::Small) => (0.5, 0.5),
+        Some(_) => (0.5, 0.58),
+    }
+}
+
+/// Everything that goes behind the lyrics.
+pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
+    let size = Vec2::from(s.size);
+    let mut c = Canvas::new(text, size);
+    c.alpha = s.alpha;
+    let g = &s.settings.stage;
+    let art = if g.backdrop == Backdrop::Black { 0.0 } else { s.art };
+    if art > 0.0 {
+        let behind = match g.backdrop {
+            Backdrop::Cover => Behind::Colours,
+            Backdrop::Picture => Behind::Picture,
+            _ => Behind::Cover,
+        };
+        let level = g.opacity * smooth(art);
+        Scenery { behind, blur: g.blur, level, darkness: g.darkness, words: place(s.settings), wall: s.wall }.draw(&mut c);
+    } else {
+        c.rect(size * 0.5, size, RectLook::fill(BLACK.a(1.0)));
+    }
+    c.shadow = 0.2 * art;
+    let u = size.min_element() / 100.0;
+    // Never quite still, so that nothing is burnt into the screen overnight.
+    let turn = |period: f64| (s.wall / period).fract() as f32 * TAU;
+    let drift = vec2(turn(311.0).sin() * 0.5, turn(433.0).cos() * 0.4) * u;
+    c.xf = Affine2::from_translation(drift);
+    if let Some(face) = face_for(s.settings) {
+        let come = out_quart((s.age - 0.1) / 0.9);
+        c.alpha = s.alpha * smooth((s.age - 0.1) / 0.6);
+        let (_, corner) = extent(face);
+        let x = if corner { MARGIN * u } else { size.x * 0.5 };
+        clock(&mut c, face, &s.time, vec2(x, (MARGIN - 1.5 * (1.0 - come)) * u), u, &s.theme);
+    }
+    if let Some(p) = s.song.as_ref().filter(|_| g.now_playing) {
+        c.alpha = s.alpha * smooth((s.age - 0.25) / 0.6);
+        let stays = STYLES[styles::index(&s.settings.style)].room == Room::Middle;
+        playing(&mut c, p, stays, s.age, u, &s.theme);
+    }
+    c.finish().quads
+}
+
+/// The line at the bottom that says how to leave; it shows itself out.
+pub fn hint(text: &mut Text, s: &Scene) -> Vec<Quad> {
+    let a = s.alpha * smooth(s.age / 0.8) * (1.0 - smooth((s.age - 6.0) / 1.5));
+    if a <= 0.0 || s.hint.is_empty() {
+        return Vec::new();
+    }
+    let size = Vec2::from(s.size);
+    let u = size.min_element() / 100.0;
+    let mut c = Canvas::new(text, size);
+    c.shadow = 0.6;
+    let font = c.text.font("sans-medium");
+    // On an upright screen the song is where this would be.
+    let up = if size.x > size.y { MARGIN } else { 18.0 };
+    c.label(font, s.hint, vec2(size.x * 0.5, size.y - up * u), u * 1.6, 0.5, Ink::new(Rgb::WHITE).alpha(a * 0.62));
+    c.finish().quads
+}
+
+/// A short note over the desktop, after a hotkey.
+pub fn toast(text: &mut Text, size: (f32, f32), words: &str, age: f32, theme: &Theme) -> Vec<Quad> {
+    let a = smooth(age / 0.12) * (1.0 - smooth((age - 1.3) / 0.35));
+    if a <= 0.0 {
+        return Vec::new();
+    }
+    let size = Vec2::from(size);
+    let mut c = Canvas::new(text, size);
+    let em = size.min_element() * 0.021;
+    let font = c.text.font("sans");
+    let w = c.measure(font, words) * em;
+    let mid = vec2(size.x * 0.5, size.y * 0.9 + (1.0 - smooth(age / 0.18)) * em);
+    let half = vec2(w * 0.5 + em * 1.1, em * 1.15);
+    c.rect(mid + vec2(0.0, em * 0.3), half, RectLook::fill(BLACK.a(0.35 * a)).radius(half.y).feather(em));
+    c.rect(mid, half, RectLook::fill(Rgb(0.08, 0.08, 0.09).a(0.94 * a)).radius(half.y));
+    c.label(font, words, vec2(mid.x, mid.y + em * 0.36), em, 0.5, Ink::new(theme.lyric.mix(Rgb::WHITE, 0.4)).alpha(a));
+    c.finish().quads
+}
+
+/// One clock alone, as large as `size` allows: for choosing between them.
+pub fn sample(text: &mut Text, size: Vec2, face: ClockFace, time: &Time, theme: &Theme) -> Vec<Quad> {
+    let mut c = Canvas::new(text, size);
+    let (room, corner) = extent(face);
+    let u = (size.x / (room.x + 4.0)).min(size.y / (room.y + 6.0));
+    let x = if corner { (size.x - room.x * u) * 0.5 } else { size.x * 0.5 };
+    clock(&mut c, face, time, vec2(x, (size.y - room.y * u) * 0.5), u, theme);
+    c.finish().quads
+}
+
+/// Draws the letters of the clocks in the background, before the stage opens.
+pub fn warm(text: &mut Text) {
+    const LETTERS: &str = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday January February March April May June \
+        July August September October November December , 0123456789 :";
+    let spoken = "o’clock twenty- thirty- forty- fifty- three four five six seven eight nine eleven";
+    for (font, letters) in
+        [("sans-medium", LETTERS), ("sans-light", "0123456789 :"), ("condensed", "0123456789"), ("serif", spoken)]
+    {
+        let font = text.font(font);
+        text.warm_text(font, letters);
+    }
+}
+
+/// The size of a clock, and whether it is measured from its left corner or from its middle.
+fn extent(face: ClockFace) -> (Vec2, bool) {
+    match face {
+        ClockFace::Classic => (vec2(44.0, 15.8), false),
+        ClockFace::Stacked => (vec2(25.0, 17.4), true),
+        ClockFace::Flip => (vec2(28.4, 16.0), false),
+        ClockFace::Dial => (vec2(17.0, 17.0), false),
+        ClockFace::Words => (vec2(71.0, 12.9), false),
+        ClockFace::Small => (vec2(17.5, 6.8), true),
+    }
+}
+
+/// `at` is the middle of its upper edge, or its upper left corner.
+fn clock(c: &mut Canvas, face: ClockFace, t: &Time, at: Vec2, u: f32, theme: &Theme) {
+    let ink = Rgb::WHITE.mix(theme.lyric, 0.1);
+    let tint = theme.lyric.mix(Rgb::WHITE, 0.12);
+    match face {
+        ClockFace::Classic => {
+            date(c, &t.date(), at + vec2(0.0, 1.8) * u, 2.4 * u, 0.5, ink);
+            let font = c.text.font("sans-light");
+            let (was, is) = (t.before().short(), t.short());
+            let row = Row { font, em: 15.8 * u, close: -0.022, space: 0.0, align: 0.5, from_end: true };
+            row.turn(c, &signs(&was), &signs(&is), t.second, at + vec2(0.0, 15.8) * u, ink);
+        }
+        ClockFace::Stacked => stacked(c, t, at, u, ink, tint),
+        ClockFace::Flip => flip(c, t, at, u, ink, tint),
+        ClockFace::Dial => dial(c, t, at, u, ink, tint),
+        ClockFace::Words => {
+            let font = c.text.font("serif");
+            let row = Row { font, em: 10.6 * u, close: 0.0, space: 0.24, align: 0.5, from_end: false };
+            row.turn(c, &t.before().spoken(), &t.spoken(), t.second, at + vec2(0.0, 8.0) * u, ink);
+            date(c, &t.date(), at + vec2(0.0, 12.9) * u, 2.1 * u, 0.5, ink);
+        }
+        ClockFace::Small => {
+            let font = c.text.font("sans-medium");
+            let (was, is) = (t.before().short(), t.short());
+            let row = Row { font, em: 4.8 * u, close: -0.02, space: 0.0, align: 0.0, from_end: true };
+            row.turn(c, &signs(&was), &signs(&is), t.second, at + vec2(0.0, 3.5) * u, ink);
+            date(c, &t.date(), at + vec2(0.1, 6.6) * u, 1.75 * u, 0.0, ink);
+        }
+    }
+}
+
+fn date(c: &mut Canvas, words: &str, at: Vec2, em: f32, align: f32, ink: Rgb) {
+    let font = c.text.font("sans-medium");
+    c.label(font, words, at, em, align, Ink::new(ink).alpha(0.8));
+}
+
+fn signs(s: &str) -> Vec<&str> {
+    s.split_inclusive(|_| true).collect()
+}
+
+/// A row of signs or words that becomes another: what stays slides over, the rest gives way.
+struct Row {
+    font: FontId,
+    em: f32,
+    /// Between all parts, and between words, in ems.
+    close: f32,
+    space: f32,
+    align: f32,
+    /// The parts are counted from the end, as digits are.
+    from_end: bool,
+}
+
+impl Row {
+    /// The left ends of all parts, from where the row is aligned.
+    fn places(&self, c: &mut Canvas, parts: &[&str]) -> Vec<f32> {
+        let mut x = 0.0;
+        let mut out = Vec::with_capacity(parts.len());
+        for (i, p) in parts.iter().enumerate() {
+            if i > 0 {
+                x += self.close + if parts[i - 1].ends_with('-') { 0.0 } else { self.space };
+            }
+            out.push(x);
+            x += c.text.shape(self.font, p).width;
+        }
+        out.iter().map(|p| p - x * self.align).collect()
+    }
+
+    fn turn(&self, c: &mut Canvas, was: &[&str], is: &[&str], age: f32, at: Vec2, ink: Rgb) {
+        let (old, new) = (self.places(c, was), self.places(c, is));
+        let from = |all: &[&str], k: usize| if self.from_end { all.len().checked_sub(k + 1) } else { (k < all.len()).then_some(k) };
+        for k in 0..was.len().max(is.len()) {
+            let (a, b) = (from(was, k), from(is, k));
+            // The last sign leads, and the others follow it.
+            let age = age - if self.from_end { k as f32 * 0.05 } else { 0.0 };
+            let go = out_quart(age / 0.75);
+            let x = match (a, b) {
+                (Some(a), Some(b)) => lerp(old[a], new[b], go),
+                (Some(i), None) => old[i],
+                (None, Some(i)) => new[i],
+                (None, None) => continue,
+            };
+            let same = matches!((a, b), (Some(a), Some(b)) if was[a] == is[b]);
+            if !same {
+                if let Some(a) = a {
+                    let gone = smooth(age / 0.3);
+                    // Digits hand over their place; words are too long for that.
+                    let x = if self.from_end { x } else { old[a] };
+                    self.part(c, was[a], at, x, -0.24 * in_cubic(age / 0.45), ink, 1.0 - gone, 0.05 * gone);
+                }
+            }
+            if let Some(b) = b {
+                let here = if same { 1.0 } else { smooth((age - 0.08) / 0.4) };
+                let late = if same { 0.0 } else { 1.0 - go };
+                self.part(c, is[b], at, x, 0.3 * late, ink, here, 0.06 * (1.0 - here));
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn part(&self, c: &mut Canvas, s: &str, at: Vec2, x: f32, y: f32, ink: Rgb, alpha: f32, blur: f32) {
+        let shaped = c.text.shape(self.font, s);
+        // Between digits a colon stands higher than in a sentence.
+        let up = if s == ":" { shaped.cap * 0.5 - 0.27 } else { 0.0 };
+        let ink = Ink::new(ink).alpha(alpha).blur(blur * self.em);
+        c.word(&shaped, at + vec2(x, y - up) * self.em, self.em, |_, _| Some(Pose::still(ink)));
+    }
+}
+
+/// Hours over minutes, like the corner of a poster.
+fn stacked(c: &mut Canvas, t: &Time, at: Vec2, u: f32, ink: Rgb, tint: Rgb) {
+    let font = c.text.font("condensed");
+    let em = 11.5 * u;
+    let shaped = c.text.shape(font, "0");
+    let (cap, cell) = (shaped.cap * em, shaped.width * em * 1.02);
+    let was = t.before();
+    for (row, old, new, color) in [(0, was.shown_hour(), t.shown_hour(), ink), (1, was.minute, t.minute, tint)] {
+        let top = at.y + row as f32 * (cap + 1.3 * u);
+        // Each digit runs behind an edge, as on a counter.
+        c.cut(top - 0.1 * u, top + cap + 0.1 * u, |c| {
+            for place in 0..2 {
+                let digit = |n: u32| (if place == 0 { n / 10 } else { n % 10 }).to_string();
+                let (old, new) = (digit(old), digit(new));
+                let go = if old == new { 1.0 } else { in_out(t.second / 0.7 - (1 - place) as f32 * 0.08) };
+                let mid = at.x + (place as f32 + 0.5) * cell;
+                if go < 1.0 {
+                    c.label(font, &old, vec2(mid, top + cap - go * cap * 1.12), em, 0.5, Ink::new(color));
+                }
+                c.label(font, &new, vec2(mid, top + cap + (1.0 - go) * cap * 1.12), em, 0.5, Ink::new(color));
+            }
+        });
+    }
+    let x = at.x + cell * 2.0 + 1.5 * u;
+    let font = c.text.font("sans-medium");
+    let em = 2.05 * u;
+    c.label(font, t.weekday(), vec2(x, at.y + 0.73 * em), em, 0.0, Ink::new(ink).alpha(0.95));
+    c.label(font, &t.day(), vec2(x, at.y + 0.73 * em + 1.32 * em), em, 0.0, Ink::new(ink).alpha(0.6));
+}
+
+/// Two cards of split flaps.
+fn flip(c: &mut Canvas, t: &Time, at: Vec2, u: f32, ink: Rgb, tint: Rgb) {
+    date(c, &t.date(), at + vec2(0.0, 1.5) * u, 2.0 * u, 0.5, ink);
+    let half = vec2(6.8, 6.15) * u;
+    let was = t.before();
+    let hours = |t: &Time| if t.twelve { t.shown_hour().to_string() } else { format!("{:02}", t.hour) };
+    let minutes = |t: &Time| format!("{:02}", t.minute);
+    for (side, old, new) in [(-1.0, hours(&was), hours(t)), (1.0, minutes(&was), minutes(t))] {
+        let mid = vec2(at.x + side * (half.x + 0.55 * u), at.y + 3.7 * u + half.y);
+        flap(c, mid, half, &old, &new, t.second, u, ink, tint);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flap(c: &mut Canvas, mid: Vec2, half: Vec2, old: &str, new: &str, age: f32, u: f32, ink: Rgb, tint: Rgb) {
+    let font = c.text.font("condensed");
+    let em = 13.8 * u;
+    let cap = c.text.shape(font, "0").cap * em;
+    let top = Rgb(0.115, 0.108, 0.114).mix(tint, 0.05);
+    let bottom = top.mix(BLACK, 0.28);
+    let radius = 1.5 * u;
+    c.rect(mid + vec2(0.0, 0.7 * u), half, RectLook::fill(BLACK.a(0.4)).radius(radius).feather(1.8 * u));
+    // Half a card, folded about its middle until `tall` is left of it, and in shadow by `shade`.
+    let mut leaf = |upper: bool, words: &str, tall: f32, shade: f32| {
+        let fold = Affine2::from_translation(mid) * Affine2::from_scale(vec2(1.0 + 0.05 * (1.0 - tall), tall)) * Affine2::from_translation(-mid);
+        let (from, to) = if upper { (mid.y - half.y - 1.0, mid.y) } else { (mid.y, mid.y + half.y + 1.0) };
+        c.with(fold, |c| {
+            c.cut(from, to, |c| {
+                let dim = |r: Rgb| r.mix(BLACK, shade).a(1.0);
+                c.rect(mid, half, RectLook::fill(dim(top)).to(dim(bottom)).radius(radius));
+                let plain = Ink { shadow: 0.0, ..Ink::new(ink.mix(BLACK, shade)) };
+                c.label(font, words, vec2(mid.x, mid.y + cap * 0.5), em, 0.5, plain);
+            })
+        });
+    };
+    // It drops like a card would: slow to start, then all at once, with a little bounce.
+    let fall = if old == new { 1.0 } else { sat(age / 0.42).powi(2) };
+    let bounce = if old == new || age < 0.42 { 0.0 } else { (0.1 * (-(age - 0.42) * 14.0).exp() * ((age - 0.42) * 30.0).sin()).max(0.0) };
+    leaf(true, new, 1.0, 0.35 * (1.0 - smooth(fall * 2.0)));
+    let landed = fall >= 1.0;
+    leaf(false, if landed && bounce < 0.002 { new } else { old }, 1.0, if landed { 0.0 } else { 0.4 * smooth(fall * 2.0 - 1.0) });
+    if fall < 0.5 {
+        leaf(true, old, (fall * PI).cos().max(0.001), 0.5 * (fall * PI).sin());
+    } else if !landed || bounce >= 0.002 {
+        let angle = (fall - bounce) * PI;
+        leaf(false, new, (-angle.cos()).max(0.001), 0.3 * angle.sin());
+    }
+    // The gap between the halves, and the pins they turn on.
+    c.rect(mid, vec2(half.x, 0.11 * u), RectLook::fill(BLACK.a(0.75)));
+    for side in [-1.0, 1.0] {
+        c.rect(mid + vec2(side * (half.x - 0.35 * u), 0.0), vec2(0.35, 0.75) * u, RectLook::fill(BLACK.a(0.55)).radius(0.2 * u));
+    }
+}
+
+/// Hands on a dial, the second hand gliding.
+fn dial(c: &mut Canvas, t: &Time, at: Vec2, u: f32, ink: Rgb, tint: Rgb) {
+    let r = 8.5 * u;
+    let o = at + vec2(0.0, r);
+    let toward = |turns: f32| Vec2::from_angle((turns - 0.25) * TAU);
+    c.dot(o, r, BLACK.a(0.3));
+    c.rect(o, Vec2::splat(r), RectLook::fill(ink.a(0.28)).radius(r).border(0.13 * u));
+    for i in 0..60 {
+        let (len, width, alpha) = match i {
+            i if i % 15 == 0 => (1.35, 0.32, 0.95),
+            i if i % 5 == 0 => (0.95, 0.24, 0.7),
+            _ => (0.42, 0.12, 0.34),
+        };
+        let d = toward(i as f32 / 60.0);
+        let edge = r - 0.75 * u;
+        c.line(o + d * (edge - len * u), o + d * edge, width * u, ink.a(alpha));
+    }
+    let font = c.text.font("sans-medium");
+    let day = format!("{} {}", &t.weekday()[..3], t.day);
+    c.label(font, &day, o + vec2(0.0, 4.3 * u), 1.3 * u, 0.5, Ink::new(ink).alpha(0.75));
+    let minute = (t.minute as f32 + t.second / 60.0) / 60.0;
+    let hour = (t.hour % 12) as f32 / 12.0 + minute / 12.0;
+    let mut hand = |turns: f32, tail: f32, len: f32, width: f32, color: Rgb| {
+        let d = toward(turns);
+        let look = |fill: [f32; 4]| RectLook::fill(fill).radius(width * 0.5 * u).turn(turns * TAU);
+        let (mid, half) = (o + d * (len - tail) * 0.5 * u, vec2(width, len + tail) * 0.5 * u);
+        c.rect(mid + vec2(0.0, 0.25 * u), half, look(BLACK.a(0.35)).feather(0.4 * u));
+        c.rect(mid, half, look(color.a(1.0)));
+    };
+    hand(hour, 0.0, 4.5, 0.62, ink);
+    hand(minute, 0.0, 6.7, 0.42, ink);
+    hand(t.second / 60.0, 1.5, 7.1, 0.15, tint);
+    c.dot(o, 0.55 * u, tint.a(1.0));
+    c.dot(o, 0.2 * u, BLACK.a(0.8));
+}
+
+/// What is playing, in the lower left corner. Where the lyrics need that room it only
+/// introduces each song, and comes back when the music is paused.
+fn playing(c: &mut Canvas, p: &Playing, stays: bool, open: f32, u: f32, theme: &Theme) {
+    let intro = 1.0 - smooth((p.age.min(open) - 9.0) / 1.2);
+    let a = smooth(p.here) * if stays { 1.0 } else { intro.max(p.paused) };
+    if a < 0.004 {
+        return;
+    }
+    let ink = Rgb::WHITE.mix(theme.lyric, 0.1);
+    let half = Vec2::splat(4.4 * u);
+    let mid = vec2(MARGIN * u + half.x, c.size.y - MARGIN * u - half.y);
+    c.rect(mid + vec2(0.0, 0.9 * u), half, RectLook::fill(BLACK.a(0.5 * a)).radius(1.2 * u).feather(2.2 * u));
+    c.cover(mid, half, 1.15 * u, a);
+    let bare = (1.0 - smooth(p.cover)) * (1.0 - p.paused);
+    if bare > 0.0 {
+        let note = Ink { shadow: 0.0, ..Ink::new(ink).alpha(0.4 * bare * a) };
+        c.icon(Icon { name: "music-notes", struck: false }, mid, 4.2 * u, &Pose::still(note));
+    }
+    if p.paused > 0.0 {
+        c.rect(mid, half, RectLook::fill(BLACK.a(0.55 * p.paused * a)).radius(1.15 * u));
+        for side in [-0.75, 0.75] {
+            let bar = mid + vec2(side * u, 0.0);
+            c.rect(bar, vec2(0.36, 1.4) * u, RectLook::fill(Rgb::WHITE.a(p.paused * a)).radius(0.2 * u));
+        }
+    }
+    let left = mid.x + half.x + 2.0 * u;
+    let room = (30.0 * u).min(c.size.x - MARGIN * u - left);
+    // Without a line for the progress, the names sit in the middle.
+    let top = mid.y - half.y + if p.progress.is_some() { 0.0 } else { 1.1 * u };
+    let mut names = |(title, artist): (&str, &str), x: f32, a: f32| {
+        one_line(c, "sans", title, vec2(left + x, top + 2.55 * u), 2.3 * u, room, ink, a);
+        one_line(c, "sans-medium", artist, vec2(left + x, top + 5.3 * u), 1.75 * u, room, ink, a * 0.68);
+    };
+    let come = out_quart((p.age - 0.12) / 0.7);
+    if p.age < 0.4 {
+        names(p.before, -1.6 * u * in_cubic(p.age / 0.4), a * (1.0 - smooth(p.age / 0.32)));
+    }
+    names((p.title, p.artist), 1.8 * u * (1.0 - come), a * smooth((p.age - 0.12) / 0.45));
+    if let Some(done) = p.progress {
+        let (h, y) = (0.15 * u, mid.y + half.y - 0.5 * u);
+        let bar = |to: f32| (vec2(left + to * 0.5, y), vec2(to * 0.5, h));
+        let whole = room.min(25.0 * u);
+        let (at, size) = bar(whole);
+        c.rect(at, size, RectLook::fill(ink.a(0.24 * a)).radius(h));
+        let (at, size) = bar((whole * sat(done)).max(h * 2.0));
+        c.rect(at, size, RectLook::fill(theme.lyric.mix(Rgb::WHITE, 0.12).a(a)).radius(h));
+    }
+}
+
+/// Text that melts away where it would be too long.
+#[allow(clippy::too_many_arguments)]
+fn one_line(c: &mut Canvas, font: &str, words: &str, at: Vec2, em: f32, room: f32, ink: Rgb, alpha: f32) {
+    if words.is_empty() || alpha < 0.004 {
+        return;
+    }
+    let font = c.text.font(font);
+    let line = c.text.line(font, words);
+    let (width, room) = (line.width, room / em);
+    let long = width > room;
+    // Text that runs right to left starts at its right end.
+    let start = if long && line.rtl { room - width } else { 0.0 };
+    c.word(&line, at + vec2(start * em, 0.0), em, |i, x| {
+        let (x, w) = (x + start, line.letters[i].w);
+        let left = if line.rtl { x } else { room - x - w };
+        let a = if long { sat(left / 3.0) } else { 1.0 };
+        (a > 0.0).then(|| Pose::still(Ink::new(ink).alpha(alpha * a)))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FACES: [ClockFace; 6] =
+        [ClockFace::Classic, ClockFace::Stacked, ClockFace::Flip, ClockFace::Dial, ClockFace::Words, ClockFace::Small];
+
+    fn at(hour: u32, minute: u32, second: f32) -> Time {
+        Time { hour, minute, second, day: 22, month: 12, weekday: 2, twelve: true, month_first: false }
+    }
+
+    fn scene<'a>(settings: &'a Settings, time: Time, age: f32) -> Scene<'a> {
+        let song = Playing { here: 1.0, title: "Paper Boats", artist: "Lyra", before: ("Old", "Song"), age, cover: 1.0, progress: Some(0.3), paused: 0.0 };
+        Scene {
+            size: (1920.0, 1080.0),
+            alpha: 1.0,
+            settings,
+            theme: Theme::default(),
+            time,
+            wall: age as f64,
+            age,
+            art: 1.0,
+            song: Some(song),
+            hint: "Press Esc",
+        }
+    }
+
+    #[test]
+    fn the_time_in_words_and_figures() {
+        let spoken = |h, m| at(h, m, 0.0).spoken().join(" ").replace("- ", "-");
+        assert_eq!(spoken(13, 32), "one thirty-two");
+        assert_eq!(spoken(0, 0), "twelve o’clock");
+        assert_eq!(spoken(12, 5), "twelve oh five");
+        assert_eq!(spoken(23, 40), "eleven forty");
+        assert_eq!(spoken(7, 14), "seven fourteen");
+        assert_eq!((at(0, 5, 0.0).short(), at(13, 32, 0.0).short()), ("12:05".into(), "1:32".into()));
+        assert_eq!(Time { twelve: false, ..at(13, 32, 0.0) }.short(), "13:32");
+        assert_eq!(at(1, 0, 0.0).date(), "Tuesday 22 December");
+        assert_eq!(Time { month_first: true, ..at(1, 0, 0.0) }.date(), "Tuesday, December 22");
+        assert_eq!((at(0, 0, 0.0).before().hour, at(0, 0, 0.0).before().minute), (23, 59));
+        // Nothing asked for is out of reach.
+        for m in 0..24 * 60 {
+            at(m / 60, m % 60, 0.0).spoken();
+        }
+    }
+
+    /// How much ink there is, and where its middle is.
+    fn weigh(quads: &[Quad], size: Vec2) -> (f32, Vec2) {
+        let mut all = (0.0, Vec2::ZERO);
+        for q in quads.iter().filter(|q| q.kind == crate::canvas::GLYPH && q.blur >= 0.0) {
+            let letter = q.ink();
+            let mid = letter.into_iter().sum::<Vec2>() / 4.0;
+            // Letters behind the edge of their row, or of their card, are not seen.
+            let band = q.p.map(|p| p[3]);
+            let d = vec2(band[0], band[1]).dot(mid);
+            let high = (letter[3].y - letter[0].y).abs() * 0.5;
+            let seen = if band[0] == 0.0 && band[1] == 0.0 { 1.0 } else { ((d + high).min(band[3]) - (d - high).max(band[2])).max(0.0) / high / 2.0 };
+            let ink = q.color[3] * seen * high / size.y;
+            all.0 += ink;
+            all.1 += mid * ink;
+        }
+        (all.0, all.1 / f32::max(all.0, 0.001))
+    }
+
+    #[test]
+    fn the_clocks_turn_without_a_jump() {
+        let mut text = Text::new();
+        let size = vec2(1600.0, 900.0);
+        // Flaps cover one another, which weighing cannot see.
+        for face in FACES.into_iter().filter(|f| *f != ClockFace::Flip) {
+            for (hour, minute) in [(12, 59), (9, 59), (13, 32), (23, 59)] {
+                let mut last = None;
+                for k in 0..480 {
+                    let s = 59.5 + k as f32 / 240.0;
+                    let next = s >= 60.0;
+                    let (m, second) = (hour * 60 + minute + next as u32, if next { s - 60.0 } else { s });
+                    let t = at(m / 60 % 24, m % 60, second);
+                    let quads = sample(&mut text, size, face, &t, &Theme::default());
+                    assert!(quads.iter().flat_map(|q| q.p).flatten().all(f32::is_finite));
+                    let now = weigh(&quads, size);
+                    if let Some((ink, mid)) = last.replace(now) {
+                        let (change, moved) = ((now.0 - ink) / now.0, (now.1 - mid).length());
+                        assert!(change.abs() < 0.11 && moved < 14.0, "{face:?} {hour}:{minute} at {s}: {change} {moved}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_clock_fits_the_picture_of_itself() {
+        let mut text = Text::new();
+        let size = vec2(320.0, 180.0);
+        for face in FACES {
+            for (hour, minute) in [(12, 38), (0, 0), (23, 57), (19, 27)] {
+                for q in sample(&mut text, size, face, &at(hour, minute, 30.0), &Theme::default()) {
+                    let ok = q.ink().iter().all(|p| p.x > 0.0 && p.y > 0.0 && p.x < size.x && p.y < size.y);
+                    assert!(ok, "{face:?} at {hour}:{minute}: {:?}", q.ink());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_stage_draws_whatever_is_set() {
+        let mut text = Text::new();
+        for backdrop in [Backdrop::Black, Backdrop::Art, Backdrop::Cover, Backdrop::Picture] {
+            for style in STYLES {
+                let mut s = Settings { style: style.id.into(), ..Default::default() };
+                s.stage.backdrop = backdrop;
+                for age in [0.0, 0.3, 5.0, 60.0] {
+                    let quads = behind(&mut text, &scene(&s, at(13, 32, 10.0), age));
+                    assert!(quads[0].kind == if backdrop == Backdrop::Black { crate::canvas::RECT } else { crate::canvas::BACKDROP });
+                    assert!(quads.iter().all(|q| q.color.iter().chain(q.p.iter().flatten()).all(|v| v.is_finite())));
+                }
+            }
+        }
+        // Without any picture there is still a floor to stand on.
+        let s = Settings::default();
+        let bare = Scene { art: 0.0, song: None, ..scene(&s, at(13, 32, 10.0), 9.0) };
+        assert_eq!(behind(&mut text, &bare)[0].kind, crate::canvas::RECT);
+        assert!(hint(&mut text, &bare).is_empty() && !hint(&mut text, &scene(&s, at(1, 1, 1.0), 2.0)).is_empty());
+    }
+
+    #[test]
+    fn a_song_without_a_cover_gets_a_note() {
+        let mut text = Text::new();
+        let s = Settings::default();
+        let mut letters = |cover: f32, paused: f32| {
+            let mut sc = scene(&s, at(1, 1, 1.0), 9.0);
+            sc.song = Some(Playing { cover, paused, ..sc.song.unwrap() });
+            behind(&mut text, &sc).iter().filter(|q| q.kind == crate::canvas::GLYPH).count()
+        };
+        assert_eq!(letters(0.0, 0.0), letters(1.0, 0.0) + 1);
+        // The pause sign takes its place.
+        assert_eq!(letters(0.0, 1.0), letters(1.0, 1.0));
+    }
+
+    #[test]
+    fn long_names_melt_away_at_the_edge() {
+        let mut text = Text::new();
+        let s = Settings::default();
+        for title in ["A Very Long Title That Goes On (feat. Somebody, Somebody Else and the Rest) [Live 2011]", "אבגדהוזחטיכלמנסעפצקרשת אבגדהוזחטיכלמנסעפצקרשת אבגדה"] {
+            let mut sc = scene(&s, at(1, 1, 1.0), 9.0);
+            sc.settings = &s;
+            sc.song = Some(Playing { title, ..sc.song.unwrap() });
+            let quads = behind(&mut text, &sc);
+            let far = quads.iter().filter(|q| q.kind == crate::canvas::GLYPH && q.p[0][1] > 900.0 && q.color[3] > 0.02);
+            let right = far.map(|q| q.p[1][0]).fold(0.0, f32::max);
+            assert!(right > 400.0 && right < 540.0, "{right}");
+        }
+    }
+}

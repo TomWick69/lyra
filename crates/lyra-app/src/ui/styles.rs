@@ -45,7 +45,7 @@ fn card(ui: &mut Eui, cx: &mut Cx, i: usize, r: Rect, pic: f32, chosen: bool) {
     look.position = (0.5, 0.5);
     look.size = 1.12;
     look.shadow = 0.0;
-    cx.preview(ui, screen, Preview { look, words: true, light: false, clock: false, backdrop: 0.2, radius: 14.0 });
+    cx.preview(ui, screen, 14.0, Preview { look, words: true, light: false, behind: Backing::Desktop(0.2) });
     let over = ui.ctx().animate_bool(resp.id.with("over"), resp.hovered() || resp.has_focus());
     let on = ui.ctx().animate_bool(resp.id.with("on"), chosen);
     let edge = Color32::WHITE.gamma_multiply(0.08 + over * 0.2).lerp_to_gamma(cx.skin.accent, on);

@@ -5,15 +5,20 @@
 
 use glam::{vec2, Vec2};
 use lyra_core::icons::{self, Icon};
+use lyra_core::quick::QuickMap;
 use rustybuzz::ttf_parser::{self, GlyphId, OutlineBuilder};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 /// Atlas pixels per em, and how far outside a shape its field reaches.
 pub const EM: f32 = 96.0;
 pub const SPREAD: f32 = 24.0;
+/// Side of the atlas, which doubles once if a song needs more letters than fit.
 pub const ATLAS: u32 = 2048;
+/// Between the words of a line, in ems.
+const SPACE: f32 = 0.26;
 
 pub type FontId = u16;
 
@@ -21,6 +26,12 @@ macro_rules! font {
     ($f:literal) => {
         include_bytes!(concat!("../../../assets/fonts/", $f))
     };
+}
+
+fn system_fonts() -> fontdb::Database {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    db
 }
 
 /// The built-in typefaces: id, name in the app, data.
@@ -98,20 +109,31 @@ pub struct Upload {
     pub data: Vec<u16>,
 }
 
+/// Looked up by text without having to own it.
+type ByText<T> = QuickMap<Box<str>, Arc<T>>;
+
 pub struct Text {
     faces: Vec<Arc<Face>>,
-    names: HashMap<String, Option<FontId>>,
+    names: QuickMap<String, Option<FontId>>,
     system: Option<fontdb::Database>,
-    fallback: HashMap<char, Option<FontId>>,
-    shaped: HashMap<(FontId, String), Arc<Shaped>>,
-    dotted: HashMap<(FontId, String), Arc<Vec<Vec2>>>,
-    atlas: HashMap<Shape, Option<Entry>>,
+    /// The same while another thread is looking through them.
+    reading: Option<JoinHandle<fontdb::Database>>,
+    fallback: QuickMap<char, Option<FontId>>,
+    /// Words and whole lines, by font.
+    shaped: Vec<ByText<Shaped>>,
+    lines: Vec<ByText<Shaped>>,
+    /// By font and spacing.
+    dotted: QuickMap<(FontId, u32), ByText<Vec<Vec2>>>,
+    atlas: QuickMap<Shape, Option<Entry>>,
+    pub side: u32,
     /// Shelf packing: next free x, shelf top, shelf height.
     pen: (u32, u32, u32),
     pub uploads: Vec<Upload>,
     /// Goes up when the atlas is emptied and old entries stop being valid.
     pub generation: u32,
     warming: Vec<Receiver<(Shape, Option<Bitmap>)>>,
+    /// How many quads the last picture took, to make room for the next.
+    pub(crate) room: usize,
 }
 
 impl Default for Text {
@@ -124,16 +146,20 @@ impl Text {
     pub fn new() -> Self {
         let mut t = Text {
             faces: Vec::new(),
-            names: HashMap::new(),
+            names: QuickMap::default(),
             system: None,
-            fallback: HashMap::new(),
-            shaped: HashMap::new(),
-            dotted: HashMap::new(),
-            atlas: HashMap::new(),
+            reading: None,
+            fallback: QuickMap::default(),
+            shaped: Vec::new(),
+            lines: Vec::new(),
+            dotted: QuickMap::default(),
+            atlas: QuickMap::default(),
+            side: ATLAS,
             pen: (1, 1, 0),
             uploads: Vec::new(),
             generation: 0,
             warming: Vec::new(),
+            room: 64,
         };
         for (name, data) in FACES.iter().map(|f| (f.0, f.2)).chain(EXTRA) {
             let id = t.add(data, 0);
@@ -149,12 +175,19 @@ impl Text {
         Some((self.faces.len() - 1) as FontId)
     }
 
-    fn system(&mut self) -> &fontdb::Database {
-        self.system.get_or_insert_with(|| {
-            let mut db = fontdb::Database::new();
-            db.load_system_fonts();
-            db
-        })
+    /// Looks through the installed fonts in the background, so that nothing waits for it later.
+    pub fn read_fonts(&mut self) {
+        if self.system.is_none() && self.reading.is_none() {
+            self.reading = Some(std::thread::spawn(system_fonts));
+        }
+    }
+
+    fn system(&mut self) -> &mut fontdb::Database {
+        if self.system.is_none() {
+            let read = self.reading.take().and_then(|r| r.join().ok());
+            self.system = Some(read.unwrap_or_else(system_fonts));
+        }
+        self.system.as_mut().unwrap()
     }
 
     /// Names of the fonts installed on this computer.
@@ -187,9 +220,11 @@ impl Text {
     }
 
     fn load_id(&mut self, id: fontdb::ID) -> Option<FontId> {
-        // Kept for the life of the app; only fonts actually used are loaded.
-        let (data, index) = self.system().with_face_data(id, |d, i| (d.to_vec(), i))?;
-        self.add(Box::leak(data.into_boxed_slice()), index)
+        // Kept for the life of the app, but as part of the file: some are twenty megabytes.
+        // SAFETY: no one rewrites an installed font in place, and Windows does not let a file
+        // be cut short or deleted while it is mapped.
+        let (data, index) = unsafe { self.system().make_shared_face_data(id) }?;
+        self.add((**Box::leak(Box::new(data))).as_ref(), index)
     }
 
     fn has(&self, font: FontId, c: char) -> bool {
@@ -236,15 +271,33 @@ impl Text {
     }
 
     pub fn shape(&mut self, font: FontId, text: &str) -> Arc<Shaped> {
-        let key = (font, text.to_string());
-        if let Some(s) = self.shaped.get(&key) {
+        if let Some(s) = self.shaped.get(font as usize).and_then(|m| m.get(text)) {
             return s.clone();
         }
-        if self.shaped.len() > 6000 {
-            self.shaped.clear();
-        }
         let s = Arc::new(self.shape_new(font, text));
-        self.shaped.insert(key, s.clone());
+        keep(&mut self.shaped, font, text, s.clone());
+        s
+    }
+
+    /// Several words as one run.
+    pub fn line(&mut self, font: FontId, text: &str) -> Arc<Shaped> {
+        if let Some(s) = self.lines.get(font as usize).and_then(|m| m.get(text)) {
+            return s.clone();
+        }
+        let mut words: Vec<_> = text.split(' ').map(|w| self.shape(font, w)).collect();
+        let rtl = words.iter().any(|w| w.rtl);
+        if rtl {
+            words.reverse();
+        }
+        let mut out = Shaped { letters: Vec::new(), width: 0.0, cap: words[0].cap, joined: false, rtl };
+        for (i, w) in words.iter().enumerate() {
+            out.width += if i > 0 { SPACE } else { 0.0 };
+            out.letters.extend(w.letters.iter().map(|l| Letter { x: l.x + out.width, ..l.clone() }));
+            out.width += w.width;
+            out.joined |= w.joined;
+        }
+        let s = Arc::new(out);
+        keep(&mut self.lines, font, text, s.clone());
         s
     }
 
@@ -330,14 +383,15 @@ impl Text {
             return None;
         };
         let (mut x, mut y, mut shelf) = self.pen;
-        if x + b.w + 1 > ATLAS {
+        if x + b.w + 1 > self.side {
             (x, y, shelf) = (1, y + shelf + 1, 0);
         }
-        if y + b.h + 1 > ATLAS {
+        if y + b.h + 1 > self.side {
             // Full: start again. Whatever is on screen is put back as it is drawn.
             self.atlas.clear();
             self.uploads.clear();
             self.generation += 1;
+            self.side = ATLAS * 2;
             (x, y, shelf) = (1, 1, 0);
         }
         let entry = Entry {
@@ -369,15 +423,39 @@ impl Text {
 
     /// Draws a song's letters and icons in the background, before they are needed.
     pub fn warm(&mut self, song: &lyra_core::Song, fonts: &[FontId]) {
-        let mut want = HashSet::new();
-        for w in &song.words {
-            for &f in fonts {
-                for l in &self.shape(f, &w.text).letters {
-                    want.extend(l.glyphs.iter().map(|g| g.0));
-                }
-            }
-            want.extend(w.icon.map(Shape::Icon));
+        // Better to clear out old songs now than in the middle of this one.
+        if self.pen.1 > self.side * 3 / 5 {
+            self.atlas.clear();
+            self.uploads.clear();
+            self.generation += 1;
+            self.pen = (1, 1, 0);
         }
+        let mut want: HashSet<Shape> = song.words.iter().filter_map(|w| w.icon.map(Shape::Icon)).collect();
+        let names = song.title.split(' ').chain(song.artist.split(' '));
+        for w in song.words.iter().map(|w| w.text.as_str()).chain(names) {
+            for &f in fonts {
+                self.shapes_in(f, w, &mut want);
+            }
+        }
+        self.draw_ahead(want);
+    }
+
+    /// The same for text that has nothing to do with the song.
+    pub fn warm_text(&mut self, font: FontId, text: &str) {
+        let mut want = HashSet::new();
+        for w in text.split(' ') {
+            self.shapes_in(font, w, &mut want);
+        }
+        self.draw_ahead(want);
+    }
+
+    fn shapes_in(&mut self, font: FontId, word: &str, out: &mut HashSet<Shape>) {
+        for l in &self.shape(font, word).letters {
+            out.extend(l.glyphs.iter().map(|g| g.0));
+        }
+    }
+
+    fn draw_ahead(&mut self, want: HashSet<Shape>) {
         let jobs: Vec<Shape> = want.into_iter().filter(|s| !self.atlas.contains_key(s)).collect();
         let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 4);
         for part in jobs.chunks(jobs.len().div_ceil(threads).max(1)) {
@@ -407,12 +485,9 @@ impl Text {
 
     /// Points spread evenly inside a run of text, in ems from its origin: for the dot styles.
     pub fn dots(&mut self, font: FontId, text: &str, spacing: f32) -> Arc<Vec<Vec2>> {
-        let key = (font, format!("{spacing:.3}{text}"));
-        if let Some(d) = self.dotted.get(&key) {
+        let key = (font, spacing.to_bits());
+        if let Some(d) = self.dotted.get(&key).and_then(|m| m.get(text)) {
             return d.clone();
-        }
-        if self.dotted.len() > 2000 {
-            self.dotted.clear();
         }
         let shaped = self.shape(font, text);
         let mut out = Vec::new();
@@ -424,7 +499,15 @@ impl Text {
             }
         }
         let out = Arc::new(out);
-        self.dotted.insert(key, out.clone());
+        // A new size of type means new dots for every word.
+        if self.dotted.len() > 24 {
+            self.dotted.clear();
+        }
+        let known = self.dotted.entry(key).or_default();
+        if known.len() > 1000 {
+            known.clear();
+        }
+        known.insert(text.into(), out.clone());
         out
     }
 
@@ -449,7 +532,21 @@ impl Text {
     }
 }
 
-/// Straight pieces, in ems, y down. `cut` and `bar` are the strike through an icon.
+fn keep(known: &mut Vec<ByText<Shaped>>, font: FontId, text: &str, s: Arc<Shaped>) {
+    let n = font as usize;
+    if known.len() <= n {
+        known.resize_with(n + 1, ByText::default);
+    }
+    if known[n].len() > 4000 {
+        known[n].clear();
+    }
+    known[n].insert(text.into(), s);
+}
+
+/// Half the width of the bar through an icon that says "not this".
+const STRIKE: f32 = 0.036;
+
+/// Straight pieces, in ems, y down. `strike` is the middle of the bar through an icon.
 #[derive(Default)]
 struct Outline {
     segs: Vec<[Vec2; 2]>,
@@ -562,20 +659,35 @@ impl Outline {
     }
 
     fn bounds(&self) -> Option<(Vec2, Vec2)> {
-        let mut it = self.segs.iter().flatten().chain(self.strike.iter().flatten());
-        let first = *it.next()?;
-        Some(it.fold((first, first), |(lo, hi), p| (lo.min(*p), hi.max(*p))))
+        let mut it = self.segs.iter().flatten().map(|p| (*p, 0.0)).chain(self.strike.iter().flatten().map(|p| (*p, STRIKE)));
+        let first = it.next()?.0;
+        Some(it.fold((first, first), |(lo, hi), (p, half)| (lo.min(p - half), hi.max(p + half))))
+    }
+
+    /// Where the outline crosses a horizontal line, from the left, and which way it goes.
+    fn crossings(&self, y: f32, out: &mut Vec<(f32, i32)>) {
+        out.clear();
+        for [a, b] in &self.segs {
+            if (a.y <= y) != (b.y <= y) {
+                let x = a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x);
+                out.push((x, if b.y > a.y { 1 } else { -1 }));
+            }
+        }
+        out.sort_by(|p, q| p.0.total_cmp(&q.0));
     }
 
     fn fill(&self, spacing: f32) -> Vec<Vec2> {
         let Some((lo, hi)) = self.bounds() else { return vec![] };
         let mut out = Vec::new();
+        let mut cross = Vec::new();
         let mut y = lo.y + spacing * 0.5;
         let mut row = 0;
         while y < hi.y {
+            self.crossings(y, &mut cross);
+            let mut side = Side::new(&cross);
             let mut x = lo.x + spacing * if row % 2 == 0 { 0.25 } else { 0.75 };
             while x < hi.x {
-                if self.inside(vec2(x, y)) {
+                if side.inside(x) {
                     out.push(vec2(x, y));
                 }
                 x += spacing;
@@ -587,12 +699,34 @@ impl Outline {
     }
 }
 
+/// Walks along a line from left to right, knowing whether it is inside the shape.
+struct Side<'a> {
+    left: &'a [(f32, i32)],
+    winding: i32,
+}
+
+impl<'a> Side<'a> {
+    fn new(cross: &'a [(f32, i32)]) -> Self {
+        Side { left: cross, winding: cross.iter().map(|c| c.1).sum() }
+    }
+    fn inside(&mut self, x: f32) -> bool {
+        while let [(at, way), rest @ ..] = self.left {
+            if *at > x {
+                break;
+            }
+            self.winding -= way;
+            self.left = rest;
+        }
+        self.winding != 0
+    }
+}
+
 fn field(o: &Outline) -> Option<Bitmap> {
     let (lo, hi) = o.bounds()?;
     let pad = SPREAD / EM;
     let min = ((lo - pad) * EM).floor() / EM;
     let size = ((hi + pad - min) * EM).ceil();
-    let (w, h) = (size.x as u32, size.y as u32);
+    let (w, h) = (size.x as usize, size.y as usize);
     if w == 0 || h == 0 || w > 600 || h > 600 {
         return None;
     }
@@ -608,22 +742,48 @@ fn field(o: &Outline) -> Option<Bitmap> {
         })
         .copied()
         .collect();
-    let mut data = Vec::with_capacity((w * h) as usize);
-    for y in 0..h {
-        for x in 0..w {
-            let p = min + vec2(x as f32 + 0.5, y as f32 + 0.5) / EM;
-            let d2 = edges.iter().map(|s| seg_dist2(p, s)).fold(f32::MAX, f32::min);
-            let mut d = d2.sqrt().min(4.0) * if o.inside(p) { 1.0 } else { -1.0 };
-            if let Some(s) = &o.strike {
-                let line = seg_dist2(p, s).sqrt();
-                // A gap beside the bar, then the bar itself.
-                d = d.min(line - 0.085).max(0.036 - line);
-            }
-            // Stored in atlas texels: positive inside.
-            data.push(half::f16::from_f32((d * EM).clamp(-SPREAD, SPREAD)).to_bits());
+    let place = |v: usize| (v as f32 + 0.5) / EM;
+    // Which side of the outline each texel is on, a row at a time.
+    let mut inside = vec![false; w * h];
+    let mut cross = Vec::new();
+    for (y, row) in inside.chunks_exact_mut(w).enumerate() {
+        o.crossings(min.y + place(y), &mut cross);
+        let mut side = Side::new(&cross);
+        for (x, v) in row.iter_mut().enumerate() {
+            *v = side.inside(min.x + place(x));
         }
     }
-    Some(Bitmap { w, h, min, data })
+    // Then the distances, a tile at a time: only a few edges can be nearest to a tile.
+    const TILE: usize = 8;
+    let radius = std::f32::consts::SQRT_2 * (TILE - 1) as f32 * 0.5 / EM;
+    let mut data = vec![0u16; w * h];
+    let mut far: Vec<f32> = Vec::with_capacity(edges.len());
+    let mut near: Vec<[Vec2; 2]> = Vec::new();
+    for ty in (0..h).step_by(TILE) {
+        for tx in (0..w).step_by(TILE) {
+            let mid = min + vec2(tx as f32, ty as f32) / EM + Vec2::splat(TILE as f32 * 0.5 / EM);
+            far.clear();
+            far.extend(edges.iter().map(|s| seg_dist2(mid, s).sqrt()));
+            let limit = far.iter().copied().fold(f32::MAX, f32::min) + radius * 2.0 + 1e-4;
+            near.clear();
+            near.extend(edges.iter().zip(&far).filter(|(_, d)| **d <= limit).map(|(s, _)| *s));
+            for y in ty..(ty + TILE).min(h) {
+                for x in tx..(tx + TILE).min(w) {
+                    let p = min + vec2(place(x), place(y));
+                    let d2 = near.iter().map(|s| seg_dist2(p, s)).fold(f32::MAX, f32::min);
+                    let mut d = d2.sqrt().min(4.0) * if inside[y * w + x] { 1.0 } else { -1.0 };
+                    if let Some(s) = &o.strike {
+                        let line = seg_dist2(p, s).sqrt();
+                        // A gap beside the bar, then the bar itself.
+                        d = d.min(line - 0.085).max(STRIKE - line);
+                    }
+                    // Stored in atlas texels: positive inside.
+                    data[y * w + x] = half::f16::from_f32((d * EM).clamp(-SPREAD, SPREAD)).to_bits();
+                }
+            }
+        }
+    }
+    Some(Bitmap { w: w as u32, h: h as u32, min, data })
 }
 
 #[cfg(test)]
@@ -652,6 +812,39 @@ mod tests {
     }
 
     #[test]
+    fn distances_are_exact() {
+        let t = Text::new();
+        for shape in [Shape::Glyph(0, 40), Shape::Glyph(3, 60), Shape::Icon(Icon { name: "heart", struck: true })] {
+            let o = t.outline(shape);
+            let b = field(&o).unwrap();
+            for i in (0..b.data.len()).step_by(7) {
+                let p = b.min + vec2((i as u32 % b.w) as f32 + 0.5, (i as u32 / b.w) as f32 + 0.5) / EM;
+                let got = half::f16::from_bits(b.data[i]).to_f32();
+                // The nearest of all edges can only be nearer if it is buried in the shape.
+                let all = o.segs.iter().map(|s| seg_dist2(p, s)).fold(f32::MAX, f32::min).sqrt() * EM;
+                if o.strike.is_none() {
+                    assert_eq!(got > 0.0, o.inside(p) && all > 0.0, "{shape:?} at {p}");
+                    assert!((got.abs() - all.min(SPREAD)).abs() < 0.03, "{shape:?} at {p}: {got} is not {all}");
+                }
+                assert!(got.abs() <= SPREAD);
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_is_its_words_side_by_side() {
+        let mut t = Text::new();
+        let (a, b) = (t.shape(0, "paper"), t.shape(0, "boats"));
+        let l = t.line(0, "paper boats");
+        assert_eq!(l.letters.len(), 10);
+        assert!((l.width - a.width - b.width - SPACE).abs() < 1e-4);
+        assert!((l.letters[5].x - a.width - SPACE).abs() < 1e-4);
+        assert!(Arc::ptr_eq(&l, &t.line(0, "paper boats")));
+        // Right to left, the first word is the rightmost.
+        assert!(t.line(0, "").letters.is_empty());
+    }
+
+    #[test]
     fn dots_fall_inside_the_word() {
         let mut t = Text::new();
         let d = t.dots(0, "boat", 0.04);
@@ -666,6 +859,6 @@ mod tests {
         let one = s.letters[0].glyphs[0].0;
         t.pen = (1, ATLAS - 10, 5);
         assert!(t.entry(one).is_some());
-        assert_eq!(t.generation, 1);
+        assert_eq!((t.generation, t.side), (1, ATLAS * 2));
     }
 }

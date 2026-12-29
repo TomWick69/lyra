@@ -3,20 +3,46 @@
 
 mod butter;
 mod extra;
+mod folio;
 mod kinetic;
 mod magnetic;
+mod map;
 mod phone;
 mod scenes;
+mod web;
 
 use crate::canvas::{Canvas, Ink, Pose};
 use crate::ease::*;
 use crate::frame::Frame;
+use crate::soul::{Mood, GONE};
 use crate::text::{Shaped, Text};
 use glam::{vec2, Vec2};
 use lyra_core::icons::Icon;
-use lyra_core::Rgb;
-use std::ops::Range;
+use lyra_core::{Rgb, Song};
+use std::ops::{Add, Mul, Range, Sub};
 use std::sync::Arc;
+
+/// What a style leaves to others in the parts where nobody sings.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Quiet {
+    /// The title before the first line, and three dots in long breaks.
+    Plain,
+    /// Only the title: it has something of its own for the breaks.
+    Title,
+    /// Nothing.
+    Own,
+}
+
+/// How much of the screen a style takes, so the stage knows where to put its clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Room {
+    /// It keeps to the middle.
+    Middle,
+    /// It leaves the top free, but reaches into the lower corners.
+    Low,
+    /// All of it.
+    Whole,
+}
 
 pub struct StyleInfo {
     pub id: &'static str,
@@ -24,8 +50,10 @@ pub struct StyleInfo {
     pub group: &'static str,
     pub about: &'static str,
     pub draw: fn(&Frame, &mut Canvas),
-    /// Has its own picture for the quiet parts of a song.
-    pub scene: bool,
+    pub quiet: Quiet,
+    /// How much a hand-held camera shows, where there is a camera.
+    pub shake: f32,
+    pub room: Room,
 }
 
 impl StyleInfo {
@@ -33,32 +61,41 @@ impl StyleInfo {
     pub fn hears(&self) -> bool {
         matches!(self.id, "record" | "rose" | "neon" | "solo")
     }
+    /// Its dots make way for the pointer.
+    pub fn dodges(&self) -> bool {
+        matches!(self.id, "record" | "rose")
+    }
 }
 
 pub static STYLES: &[StyleInfo] = &[
-    StyleInfo { id: "butter", name: "Butter", group: "Kinetic", about: "Short phrases glide in letter by letter, with icons and a passing light.", draw: butter::draw, scene: false },
-    StyleInfo { id: "ship", name: "Ship", group: "Kinetic", about: "Words land one by one on a wall of type that drifts in 3D.", draw: kinetic::ship, scene: false },
-    StyleInfo { id: "fisheye", name: "Fisheye", group: "Kinetic", about: "A tight stack of three words, bulging through a lens.", draw: kinetic::fisheye, scene: false },
-    StyleInfo { id: "visual", name: "Visual", group: "Kinetic", about: "A centred stack, with an icon for every word that has one.", draw: kinetic::visual, scene: false },
-    StyleInfo { id: "fisheye-visual", name: "Fisheye Visual", group: "Kinetic", about: "Fisheye, with icons beside the words.", draw: kinetic::fisheye_visual, scene: false },
-    StyleInfo { id: "wall", name: "Wall", group: "Kinetic", about: "The whole song on one rising wall, each word turning bold letter by letter.", draw: kinetic::wall, scene: true },
-    StyleInfo { id: "slot-machine", name: "Slot Machine", group: "Kinetic", about: "Three words at a time, dropped in like reels beside a changing icon.", draw: kinetic::slot_machine, scene: false },
-    StyleInfo { id: "silk", name: "Silk", group: "Kinetic", about: "Words come into focus where they stand, like a lens finding them.", draw: kinetic::silk, scene: false },
-    StyleInfo { id: "codestyle", name: "Codestyle", group: "Scenes", about: "The lyric typed out as code, under a blinking red cursor.", draw: scenes::codestyle, scene: false },
-    StyleInfo { id: "codestyle-visual", name: "Codestyle Visual", group: "Scenes", about: "Codestyle, with icons beside the words.", draw: scenes::codestyle_visual, scene: false },
-    StyleInfo { id: "branches", name: "Branches", group: "Scenes", about: "A line draws itself, and each word lights a node on it.", draw: scenes::branches, scene: false },
-    StyleInfo { id: "web", name: "Web", group: "Scenes", about: "Each line spun into a spider's web, a strand for every word.", draw: scenes::web, scene: false },
-    StyleInfo { id: "constellation", name: "Constellation", group: "Scenes", about: "Each line traced across the sky, star by star.", draw: scenes::constellation, scene: true },
-    StyleInfo { id: "record", name: "Record", group: "Magnetic", about: "Words form from the dots of a spinning record, and part around your pointer.", draw: magnetic::record, scene: true },
-    StyleInfo { id: "rose", name: "Magnetic Rose", group: "Magnetic", about: "A rose of tiny dots whose petals snap into the words.", draw: magnetic::rose, scene: true },
-    StyleInfo { id: "messages", name: "Messages", group: "Phone", about: "The song as a message thread, each word lighting as it is sung.", draw: phone::messages, scene: false },
-    StyleInfo { id: "money", name: "Money", group: "Phone", about: "Every line sent as a payment.", draw: phone::money, scene: true },
-    StyleInfo { id: "map", name: "Map", group: "Phone", about: "A walk across the city, one corner per word.", draw: phone::map, scene: true },
-    StyleInfo { id: "notifications", name: "Notifications", group: "Phone", about: "Lines stacking up like alerts under the clock.", draw: phone::notifications, scene: true },
-    StyleInfo { id: "karaoke", name: "Karaoke", group: "Lyra", about: "Big lines that fill as they are sung, and glow on the long notes.", draw: extra::karaoke, scene: false },
-    StyleInfo { id: "neon", name: "Neon", group: "Lyra", about: "A sign flickering on, tube by tube.", draw: extra::neon, scene: false },
-    StyleInfo { id: "solo", name: "Solo", group: "Lyra", about: "One word at a time, as large as it will go.", draw: extra::solo, scene: false },
-    StyleInfo { id: "caption", name: "Caption", group: "Lyra", about: "One small line near the bottom, for when there is work to do.", draw: extra::caption, scene: true },
+    StyleInfo { id: "butter", name: "Butter", group: "Kinetic", about: "Short phrases glide in letter by letter, with icons and a passing light.", draw: butter::draw, quiet: Quiet::Plain, shake: 0.0, room: Room::Middle },
+    StyleInfo { id: "ship", name: "Ship", group: "Kinetic", about: "Words land one by one on a wall of type that drifts in 3D.", draw: kinetic::ship, quiet: Quiet::Plain, shake: 1.5, room: Room::Whole },
+    StyleInfo { id: "fisheye", name: "Fisheye", group: "Kinetic", about: "A tight stack of three words, bulging through a lens.", draw: kinetic::fisheye, quiet: Quiet::Plain, shake: 0.5, room: Room::Middle },
+    StyleInfo { id: "visual", name: "Visual", group: "Kinetic", about: "A centred stack, with an icon for every word that has one.", draw: kinetic::visual, quiet: Quiet::Plain, shake: 0.0, room: Room::Middle },
+    StyleInfo { id: "fisheye-visual", name: "Fisheye Visual", group: "Kinetic", about: "Fisheye, with icons beside the words.", draw: kinetic::fisheye_visual, quiet: Quiet::Plain, shake: 0.5, room: Room::Middle },
+    StyleInfo { id: "wall", name: "Wall", group: "Kinetic", about: "The whole song on one rising wall, each word turning bold letter by letter.", draw: kinetic::wall, quiet: Quiet::Own, shake: 0.6, room: Room::Whole },
+    StyleInfo { id: "slot-machine", name: "Slot Machine", group: "Kinetic", about: "Three words at a time, dropped in like reels beside a changing icon.", draw: kinetic::slot_machine, quiet: Quiet::Plain, shake: 0.0, room: Room::Low },
+    StyleInfo { id: "silk", name: "Silk", group: "Kinetic", about: "Words come into focus where they stand, like a lens finding them.", draw: kinetic::silk, quiet: Quiet::Plain, shake: 0.0, room: Room::Middle },
+    StyleInfo { id: "marquee", name: "Marquee", group: "Portfolio", about: "One endless line rushing past, each word filling in as it reaches the middle.", draw: folio::marquee, quiet: Quiet::Title, shake: 0.5, room: Room::Low },
+    StyleInfo { id: "stretch", name: "Stretch", group: "Portfolio", about: "Elastic type: each new word shoves the others narrow and flat.", draw: folio::stretch, quiet: Quiet::Plain, shake: 0.4, room: Room::Middle },
+    StyleInfo { id: "echo", name: "Echo", group: "Portfolio", about: "Outlined copies repeat every move a moment later, and fan out with each word.", draw: folio::echo, quiet: Quiet::Plain, shake: 0.3, room: Room::Whole },
+    StyleInfo { id: "cylinder", name: "Cylinder", group: "Portfolio", about: "Lines wound round a drum that turns to bring each word to the front.", draw: folio::cylinder, quiet: Quiet::Title, shake: 0.6, room: Room::Middle },
+    StyleInfo { id: "reveal", name: "Reveal", group: "Portfolio", about: "Large lines that rise from behind an edge, laid out like a magazine.", draw: folio::reveal, quiet: Quiet::Plain, shake: 0.0, room: Room::Whole },
+    StyleInfo { id: "codestyle", name: "Codestyle", group: "Scenes", about: "The lyric typed out as code, under a blinking red cursor.", draw: scenes::codestyle, quiet: Quiet::Own, shake: 0.0, room: Room::Middle },
+    StyleInfo { id: "codestyle-visual", name: "Codestyle Visual", group: "Scenes", about: "Codestyle, with icons beside the words.", draw: scenes::codestyle_visual, quiet: Quiet::Own, shake: 0.0, room: Room::Middle },
+    StyleInfo { id: "branches", name: "Branches", group: "Scenes", about: "A line draws itself, and each word lights a node on it.", draw: scenes::branches, quiet: Quiet::Title, shake: 1.2, room: Room::Low },
+    StyleInfo { id: "web", name: "Web", group: "Scenes", about: "Words strung up across a great web by the spider that runs ahead of them.", draw: web::web, quiet: Quiet::Plain, shake: 1.0, room: Room::Whole },
+    StyleInfo { id: "constellation", name: "Constellation", group: "Scenes", about: "Each line traced across the sky, star by star.", draw: scenes::constellation, quiet: Quiet::Title, shake: 0.8, room: Room::Whole },
+    StyleInfo { id: "record", name: "Record", group: "Magnetic", about: "Words form from the dots of a spinning record, and part around your pointer.", draw: magnetic::record, quiet: Quiet::Own, shake: 0.0, room: Room::Middle },
+    StyleInfo { id: "rose", name: "Magnetic Rose", group: "Magnetic", about: "A rose of tiny dots whose petals snap into the words.", draw: magnetic::rose, quiet: Quiet::Own, shake: 0.0, room: Room::Whole },
+    StyleInfo { id: "messages", name: "Messages", group: "Phone", about: "The song as a message thread, each word lighting as it is sung.", draw: phone::messages, quiet: Quiet::Title, shake: 0.0, room: Room::Whole },
+    StyleInfo { id: "money", name: "Money", group: "Phone", about: "Every line sent as a payment.", draw: phone::money, quiet: Quiet::Own, shake: 0.0, room: Room::Whole },
+    StyleInfo { id: "map", name: "Map", group: "Phone", about: "A walk across the city, one corner per word.", draw: map::map, quiet: Quiet::Own, shake: 1.0, room: Room::Whole },
+    StyleInfo { id: "notifications", name: "Notifications", group: "Phone", about: "Lines stacking up like alerts under the clock.", draw: phone::notifications, quiet: Quiet::Own, shake: 0.0, room: Room::Whole },
+    StyleInfo { id: "karaoke", name: "Karaoke", group: "Lyra", about: "Big lines that fill as they are sung, and glow on the long notes.", draw: extra::karaoke, quiet: Quiet::Plain, shake: 0.0, room: Room::Whole },
+    StyleInfo { id: "neon", name: "Neon", group: "Lyra", about: "A sign flickering on, tube by tube.", draw: extra::neon, quiet: Quiet::Plain, shake: 0.0, room: Room::Middle },
+    StyleInfo { id: "solo", name: "Solo", group: "Lyra", about: "One word at a time, as large as it will go.", draw: extra::solo, quiet: Quiet::Plain, shake: 1.3, room: Room::Low },
+    StyleInfo { id: "caption", name: "Caption", group: "Lyra", about: "One small line near the bottom, for when there is work to do.", draw: extra::caption, quiet: Quiet::Own, shake: 0.0, room: Room::Low },
 ];
 
 pub fn index(id: &str) -> usize {
@@ -120,6 +157,66 @@ pub fn row(f: &Frame, text: &mut Text, words: Range<usize>, em: f32, icons: bool
     (out, x)
 }
 
+/// A line's words, wrapped to `max` pixels.
+pub fn wrap_rows(f: &Frame, text: &mut Text, line: usize, em: f32, max: f32) -> Vec<Range<usize>> {
+    let words = f.song.lines[line].words.clone();
+    let mut rows = Vec::new();
+    let (mut from, mut x) = (words.start, 0.0);
+    for i in words.clone() {
+        let w = text.shape(f.font, &f.song.words[i].text).width * em;
+        if x > 0.0 && x + w > max {
+            rows.push(from..i);
+            from = i;
+            x = 0.0;
+        }
+        x += w + SPACE * em;
+    }
+    rows.push(from..words.end);
+    rows
+}
+
+/// Where something is that sets off for one place after another, and may still be on its way
+/// to one when it leaves for the next. `done` says how far along the way to each it is.
+pub fn chase<T>(last: usize, at: impl Fn(usize) -> T, done: impl Fn(usize) -> f32) -> T
+where
+    T: Copy + Add<Output = T> + Sub<Output = T> + Mul<f32, Output = T>,
+{
+    let mut i = last;
+    while i > 0 && done(i) < 1.0 {
+        i -= 1;
+    }
+    let mut here = at(i);
+    while i < last {
+        i += 1;
+        here = here + (at(i) - here) * done(i);
+    }
+    here
+}
+
+/// How visible word `i` is in a style that keeps the last few words on screen, and maybe the
+/// next. In a long silence they doze off after `stay` seconds, and those already sung do not
+/// come back. Words move in `lead` seconds early.
+pub fn awake(f: &Frame, i: usize, lead: f64, stay: f64) -> f32 {
+    let w = &f.song.words;
+    let asleep = |quiet: f64| smooth((quiet - stay) as f32 / 0.5);
+    let silence = |before: usize| before.checked_sub(1).map_or(1.0, |p| asleep(w[before].start - lead - w[p].end));
+    let sung = w.partition_point(|w| w.start - lead <= f.t);
+    if i < sung {
+        1.0 - (i + 1..sung).map(silence).fold(asleep(f.t - w[sung - 1].end), f32::max)
+    } else {
+        let soon = 1.0 - smooth(((w[i].start - f.t) as f32 - 1.4) / 0.6);
+        // After a silence nothing shows before the dots have gone.
+        (sung..=i).map(|k| lerp(1.0, smooth(f.since(w[k].start - 0.5) / 0.3), silence(k))).fold(soon, f32::min)
+    }
+}
+
+/// The long break after `line`, if there is one: when the dots come, and when they go.
+pub fn pause(song: &Song, line: usize) -> Option<(f64, f64)> {
+    let from = song.lines.get(line)?.end + 2.6;
+    let to = song.lines.get(line + 1)?.start - 0.5;
+    (to - from > 3.0).then_some((from, to))
+}
+
 /// The largest type size, up to `em`, at which `words` fit in `width` pixels.
 pub fn fit(f: &Frame, text: &mut Text, words: Range<usize>, em: f32, icons: bool, width: f32) -> f32 {
     let w = row(f, text, words, em, icons).1;
@@ -158,8 +255,9 @@ pub fn cap_middle(baseline: Vec2, cap: f32, em: f32) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::Quad;
     use crate::frame::{Director, Look, Moment};
-    use lyra_core::{demo, parse, Settings, Song, Theme, Track};
+    use lyra_core::{demo, parse, Settings, Theme, Track};
 
     fn draw_all(song: &Song, size: (f32, f32), times: impl Iterator<Item = f64> + Clone) {
         let mut text = Text::new();
@@ -167,7 +265,7 @@ mod tests {
             let mut look = Look::new(&Settings::default(), Theme::default());
             look.style = i;
             for t in times.clone() {
-                let m = Moment { t, wall: t, size, beat: 0.5, pointer: Some((size.0 * 0.5, size.1 * 0.5)), clock: "1:32".into() };
+                let m = Moment { t, wall: t, size, beat: 0.5, pointer: Some((size.0 * 0.5, size.1 * 0.5)), clock: "1:32".into(), floor: 0.0 };
                 for q in Director::draw(&mut text, song, &look, &m, 1.0) {
                     let ok = q.p.iter().flatten().chain(&q.uv).chain(&q.color).chain(&q.a).chain(&q.motion).all(|v| v.is_finite());
                     assert!(ok, "{} at {t}: {q:?}", s.id);
@@ -204,6 +302,169 @@ mod tests {
         draw_all(&Song::default(), (800.0, 600.0), [0.0, 5.0].into_iter());
     }
 
+    /// A long intro, a long silence, quick lines, lines that overlap, and words all at once.
+    fn hard_song() -> Song {
+        let lrc = "[00:08.00]First line after a long intro\n[00:11.00]Second line comes along\n\
+            [00:24.00]After a long silence we sing\n[00:26.50]quick\n[00:26.90]quick words\n\
+            [00:27.30]very quick words here now\n[00:28.00]and a slow one, my love\n\
+            [00:31.00]<00:31.00>all <00:31.00>at <00:31.02>once <00:31.90>then <00:33.40>slooow\n\
+            [00:32.60]while another line is sung over it\n[00:36.00]Goodbye\n[00:38.00]";
+        let track = Track { title: "A Hard Song".into(), artist: "The Testers".into(), ..Default::default() };
+        Song::new(&track, &parse::parse_lrc(lrc, "t").unwrap())
+    }
+
+    /// Everything on screen moves; nothing jumps. Steps through part of a song and compares
+    /// each shape with itself a moment earlier. Returns what went wrong, worst first.
+    fn jumps(style: usize, song: &Song, from: f64, to: f64) -> Vec<(f32, String)> {
+        use lyra_core::quick::QuickMap;
+        const STEP: f64 = 1.0 / 240.0;
+        #[derive(Clone, Copy)]
+        struct Seen {
+            at: Vec2,
+            before: Option<Vec2>,
+            color: [f32; 4],
+        }
+        let mut text = Text::new();
+        let mut look = Look::new(&Settings::default(), Theme::default());
+        look.style = style;
+        let size = (1920.0, 1080.0);
+        let em = 1080.0 * 0.115;
+        let mut found = Vec::new();
+        let mut last: QuickMap<u64, Seen> = QuickMap::default();
+        for n in 0..((to - from) / STEP) as usize {
+            let t = from + n as f64 * STEP;
+            let m = Moment { t, wall: t, size, clock: "1:32".into(), ..Default::default() };
+            let d = Director::shoot(Canvas::new(&mut text, size.into()), song, &look, &m, 1.0, 0.0);
+            let mut now: QuickMap<u64, Seen> = QuickMap::default();
+            for s in &d.drew {
+                let q = &d.quads[s.first as usize];
+                // Wheels behind a window are meant to spin.
+                if q.p[0][3] != 0.0 || q.p[1][3] != 0.0 {
+                    continue;
+                }
+                // Something this big is scenery, and something this small is dust.
+                let across = vec2(q.p[2][0] - q.p[0][0], q.p[2][1] - q.p[0][1]).length();
+                let color = q.color;
+                let old = last.get(&s.key).copied();
+                let inside = s.at.x > 0.0 && s.at.x < size.0 && s.at.y > 0.0 && s.at.y < size.1;
+                let mut say = |how: f32, what: &str| {
+                    if across > em * 0.1 && inside {
+                        found.push((how, format!("{what} by {how:.2} at {t:.3}, ({:.0}, {:.0}), {across:.0} px wide, kind {}", s.at.x, s.at.y, q.kind)));
+                    }
+                };
+                match old {
+                    // A thread may start short and grow, however bright it is.
+                    None if n > 0 && color[3] > 0.22 && (q.kind != crate::canvas::THREAD || across > em * 0.3) => say(color[3], "appears"),
+                    None => {}
+                    Some(o) => {
+                        let fade = (color[3] - o.color[3]).abs();
+                        if fade > 0.22 {
+                            say(fade, "fades");
+                        }
+                        let tint = (0..3).map(|i| (color[i] - o.color[i]).abs()).fold(0.0, f32::max) * color[3];
+                        // A light passing over a letter has an edge.
+                        let split = q.kind == crate::canvas::GLYPH && q.a[3] > -9000.0;
+                        if tint > 0.22 && !split {
+                            say(tint, "changes colour");
+                        }
+                        if let Some(b) = o.before {
+                            let jolt = (s.at - o.at * 2.0 + b).length() / em;
+                            // A thread may be thrown across, and its middle goes with the end.
+                            let most = if q.kind == crate::canvas::THREAD { 0.8 } else { 0.34 };
+                            if jolt > most && color[3] > 0.1 {
+                                say(jolt, "jumps");
+                            }
+                        }
+                    }
+                }
+                now.insert(s.key, Seen { at: s.at, before: old.map(|o| o.at), color });
+            }
+            let mut gone = 0.0f32;
+            for (k, s) in &last {
+                let inside = s.at.x > 0.0 && s.at.x < size.0 && s.at.y > 0.0 && s.at.y < size.1;
+                if s.color[3] > 0.22 && inside && !now.contains_key(k) {
+                    gone = gone.max(s.color[3]);
+                    if gone == s.color[3] {
+                        found.push((gone, format!("vanishes from {gone:.2} at {t:.3}, ({:.0}, {:.0})", s.at.x, s.at.y)));
+                    }
+                }
+            }
+            last = now;
+        }
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        found
+    }
+
+    /// Everything here is let off by a hair, because the eye would let it off too.
+    #[test]
+    fn nothing_jumps_or_pops() {
+        let easy = Song::new(&demo::track(), &demo::lyrics());
+        let hard = hard_song();
+        // A tired tube is meant to flicker.
+        let jobs: Vec<(usize, &Song, f64)> = (0..STYLES.len())
+            .filter(|&i| STYLES[i].id != "neon")
+            .flat_map(|i| [(i, &easy, 14.0), (i, &hard, 39.0)])
+            .collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while let Some((i, song, to)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let found = jumps(*i, song, 0.0, *to);
+                        let worst = found.first().map_or(0.0, |f| f.0);
+                        assert!(worst < 0.7, "{}, {}: {}", STYLES[*i].id, song.title, found[0].1);
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn quiet_parts_show_what_they_should() {
+        let song = hard_song();
+        let mut text = Text::new();
+        for (i, s) in STYLES.iter().enumerate() {
+            let mut look = Look::new(&Settings::default(), Theme::default());
+            look.style = i;
+            // Letters around the middle of the screen, where the title and the dots go.
+            let mut letters = |t: f64| {
+                let m = Moment { t, wall: t, size: (1920.0, 1080.0), ..Default::default() };
+                let quads = Director::draw(&mut text, &song, &look, &m, 1.0);
+                let near = |q: &Quad| (q.p[0][1].min(q.p[1][1]) < 560.0) && (q.p[2][1].max(q.p[3][1]) > 520.0);
+                quads.iter().filter(|q| q.kind == crate::canvas::GLYPH && q.blur >= 0.0 && q.color[3] > 0.1 && near(q)).count()
+            };
+            if s.quiet != Quiet::Own {
+                assert!(letters(2.5) >= "AHardSong".len(), "{} has no title", s.id);
+            }
+            if s.quiet == Quiet::Plain {
+                assert_eq!(letters(18.0), 0, "{} has words on the dots", s.id);
+            }
+        }
+    }
+
+    /// `LYRA_JUMPS=style,from,to,hard` looks at one style closely.
+    #[test]
+    #[ignore = "a tool"]
+    fn list_jumps() {
+        let want = std::env::var("LYRA_JUMPS").unwrap_or_default();
+        let want: Vec<&str> = want.split(',').collect();
+        let song = if want.get(3) == Some(&"hard") { hard_song() } else { Song::new(&demo::track(), &demo::lyrics()) };
+        let time = |i: usize, or: f64| want.get(i).and_then(|v| v.parse().ok()).unwrap_or(or);
+        let chosen: Vec<usize> = (0..STYLES.len()).filter(|&i| ["", "all", STYLES[i].id].contains(&want[0])).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while let Some(&i) = chosen.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let found = jumps(i, &song, time(1, 0.0), time(2, 47.0));
+                        let list: String = found.iter().take(if chosen.len() == 1 { 40 } else { 4 }).map(|f| format!("\n    {}", f.1)).collect();
+                        println!("{}: {}{list}", STYLES[i].id, found.len());
+                    }
+                });
+            }
+        });
+    }
+
     #[test]
     fn something_is_on_screen_while_a_line_is_sung() {
         let song = Song::new(&demo::track(), &demo::lyrics());
@@ -214,6 +475,34 @@ mod tests {
             let m = Moment { t: 14.6, wall: 14.6, size: (1920.0, 1080.0), ..Default::default() };
             let bright = Director::draw(&mut text, &song, &look, &m, 1.0).iter().filter(|q| q.color[3] > 0.5).count();
             assert!(bright > 5, "{}: {bright}", s.id);
+        }
+    }
+
+    /// The stage puts its clock, and the song's name, where `room` says nobody is.
+    #[test]
+    fn styles_keep_to_their_room() {
+        let song = Song::new(&demo::track(), &demo::lyrics());
+        let mut text = Text::new();
+        for (i, s) in STYLES.iter().enumerate().filter(|(_, s)| s.room != Room::Whole) {
+            let settings = Settings { style: s.id.into(), motion_blur: false, ..Default::default() };
+            let mut look = Look::new(&settings, Theme::default());
+            assert_eq!(look.style, i);
+            look.position = crate::stage::place(&settings);
+            let (mut high, mut low) = (0, 0);
+            const TIMES: usize = 150;
+            for k in 0..TIMES {
+                let t = 3.0 + k as f64 * 0.29;
+                let m = Moment { t, wall: t, size: (1920.0, 1080.0), ..Default::default() };
+                let quads = Director::draw(&mut text, &song, &look, &m, 1.0);
+                let mut seen = quads.iter().filter(|q| q.color[3] > 0.25 && q.blur >= 0.0).map(|q| {
+                    let [a, _, b, _] = q.ink();
+                    [a.x, a.y, b.x, b.y]
+                });
+                high += seen.clone().any(|[x0, y0, x1, _]| y0 < 220.0 && x1 > 700.0 && x0 < 1220.0) as usize;
+                low += seen.any(|[x0, _, _, y1]| y1 > 940.0 && x0 < 470.0) as usize;
+            }
+            assert!(high < TIMES / 12, "{} is over the clock {high} times", s.id);
+            assert!(s.room == Room::Low || low < TIMES / 12, "{} is over the song {low} times", s.id);
         }
     }
 }

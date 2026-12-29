@@ -25,6 +25,9 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h, int i);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint which);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+  public struct R { public int L, T, Rt, B; }
 }
 '@
 [W]::SetProcessDPIAware() | Out-Null
@@ -50,8 +53,24 @@ function Click($x, $y) {
 function Check($what, $ok) {
   if ($ok) { "PASS  $what" } else { "FAIL  $what"; $script:failed += $what }
 }
-function Settings { Get-Content "$env:APPDATA/Lyra/settings.json" -Raw | ConvertFrom-Json }
+$file = "$env:APPDATA/Lyra/settings.json"
+function Settings { Get-Content $file -Raw | ConvertFrom-Json }
+# Changes settings while Lyra is closed.
+function Change([scriptblock]$how) {
+  $s = Settings; & $how $s
+  [IO.File]::WriteAllText($file, ($s | ConvertTo-Json -Depth 20))
+}
 function Overlay { [W]::FindWindowW('LyraOverlay', [NullString]::Value) }
+# Only the stage takes clicks itself.
+function Passes { return ([W]::GetWindowLongW((Overlay), -20) -band 0x20) -eq 0x20 }
+function Taskbar { [W]::FindWindowW('Shell_TrayWnd', [NullString]::Value) }
+# Whether one window is in front of another.
+function InFront($a, $b) {
+  for ($h = [W]::GetWindow($a, 2); $h -ne [IntPtr]::Zero; $h = [W]::GetWindow($h, 2)) { if ($h -eq $b) { return $true } }
+  return $false
+}
+# The bright window beneath is what shows here, unless something covers it.
+function Covered($i) { $p = $i.GetPixel([int]($i.Width*0.25), [int]($i.Height*0.8)); return $p.R -lt 170 -or $p.G -lt 170 }
 # How many of a grid of pixels are strongly coloured, as lyrics and light are and
 # a grey window is not.
 function Coloured($i, $x0, $y0, $x1, $y1) {
@@ -71,7 +90,10 @@ $music = Start-Process "$Bin/Spotify.exe" -ArgumentList '"Paper Boats"', 'Lyra',
 $clicks = "$Out/clicks.txt"
 $under = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$here/target.ps1`"", '-Out', "`"$clicks`"" -PassThru -WindowStyle Hidden
 Start-Sleep 4
+$timer = [Diagnostics.Stopwatch]::StartNew()
 $app = Start-Process $lyra -ArgumentList '--tray' -PassThru
+while ($timer.ElapsedMilliseconds -lt 5000 -and -not [W]::IsWindowVisible((Overlay))) { Start-Sleep -Milliseconds 20 }
+"from start to lyrics: $($timer.ElapsedMilliseconds) ms"
 Start-Sleep 5
 Check 'Lyra stays running' (-not $app.HasExited)
 
@@ -80,18 +102,23 @@ $j = Shot '2-overlay'
 $w = $i.Width; $h = $i.Height
 "screen: $w x $h"
 $words = (Coloured $i ($w*0.2) ($h*0.35) ($w*0.8) ($h*0.65)) + (Coloured $j ($w*0.2) ($h*0.35) ($w*0.8) ($h*0.65))
-$light = (Coloured $i 0 0 $w 8) + (Coloured $i 0 ($h-8) $w $h) + (Coloured $i 0 0 8 $h) + (Coloured $i ($w-8) 0 $w $h)
+$light = (Coloured $i 0 0 $w 8) + (Coloured $i 0 0 8 $h) + (Coloured $i ($w-8) 0 $w $h)
 "coloured points: words $words, edge $light"
 Check 'words are drawn over the window' ($words -gt 60)
 Check 'light is drawn at the edge' ($light -gt 60)
-$corner = $i.GetPixel([int]($w*0.25), [int]($h*0.8))
-Check 'the window underneath shows through' ($corner.R -gt 200 -and $corner.G -gt 200)
+Check 'the window underneath shows through' (-not (Covered $i))
 
 $o = Overlay
 Check 'there is an overlay' ($o -ne [IntPtr]::Zero)
 Check 'it lets clicks through and is never focused' (([W]::GetWindowLongW($o, -20) -band 0x08000020) -eq 0x08000020)
 Click ([int]($w*0.5)) ([int]($h*0.5)); Start-Sleep 1
 Check 'a click lands on the window underneath' (Test-Path $clicks)
+$bar = Taskbar; $r = New-Object W+R; [W]::GetWindowRect($bar, [ref]$r) | Out-Null
+"taskbar: $($r.L),$($r.T) to $($r.Rt),$($r.B)"
+Check 'it is behind the taskbar' (InFront $bar $o)
+Check 'and in front of the window underneath' (InFront $o ([W]::FindWindowW([NullString]::Value, 'Something underneath')))
+# The light takes some seconds to come round to the bottom.
+$bars = 1..8 | ForEach-Object { Start-Sleep -Milliseconds 400; Coloured (Shot '2-taskbar') 0 ($r.T+2) $w ($r.B-1) }
 
 $cpu = (Get-Process -Id $app.Id).CPU; Start-Sleep 6
 $used = ((Get-Process -Id $app.Id).CPU - $cpu) / 6 * 100
@@ -102,6 +129,9 @@ Keys @($ctrl, $alt, 0x4C); Start-Sleep 2      # Ctrl Alt L
 Check 'the shortcut turns Lyra off' ((Settings).on -eq $false)
 $i = Shot '3-off'
 Check 'nothing is left on screen' ((Coloured $i ($w*0.2) ($h*0.35) ($w*0.8) ($h*0.65)) -lt 5 -and -not [W]::IsWindowVisible((Overlay)))
+$plain = Coloured $i 0 ($r.T+2) $w ($r.B-1)
+"coloured points on the taskbar: $($bars -join ', ') with the light on, $plain without"
+Check 'the light leaves the taskbar alone' (($bars | ForEach-Object { [Math]::Abs($_ - $plain) } | Measure-Object -Maximum).Maximum -lt 60)
 $cpu = (Get-Process -Id $app.Id).CPU; Start-Sleep 4
 "processor while off: {0:N1}% of one core" -f (((Get-Process -Id $app.Id).CPU - $cpu) / 4 * 100)
 Keys @($ctrl, $alt, 0x4C); Start-Sleep 2
@@ -113,16 +143,21 @@ Keys @($ctrl, $alt, 0xBC); Start-Sleep 1
 
 Keys @($ctrl, $alt, 0x4B); Start-Sleep 3      # Ctrl Alt K
 $i = Shot '5-stage'
-$c = $i.GetPixel([int]($w*0.25), [int]($h*0.8))
-Check 'the stage covers the screen' ($c.R -lt 60)
+Check 'the stage covers the screen' (Covered $i)
+Check 'and the taskbar' (InFront (Overlay) $bar)
 Check 'the stage takes the keyboard' ([W]::GetForegroundWindow() -eq (Overlay))
 Keys @(0x20); Start-Sleep 2                   # Space
 Check 'space on the stage reaches the player' ((Get-Content "$Out/player.txt" -Raw) -match 'button 1')
 Keys @(0x20); Start-Sleep 1
 Keys @(0x1B); Start-Sleep 2                   # Esc
 $i = Shot '6-after-stage'
-$c = $i.GetPixel([int]($w*0.25), [int]($h*0.8))
-Check 'Esc closes the stage' ($c.R -gt 200)
+Check 'Esc closes the stage' (-not (Covered $i))
+Check 'and the light goes back behind the taskbar' (InFront $bar (Overlay))
+Keys @($ctrl, $alt, 0x4B); Start-Sleep 3
+$open = -not (Passes)
+Keys @($alt, 0x09); Start-Sleep 3             # Alt Tab
+Shot '6-gone-elsewhere' | Out-Null
+Check 'going to another window closes the stage' ($open -and (Passes) -and [W]::GetForegroundWindow() -ne (Overlay))
 
 # A second Lyra asks the first to show its window.
 Remove-Item $clicks -ErrorAction SilentlyContinue
@@ -145,10 +180,24 @@ foreach ($p in 'styles', 'look', 'light', 'stage', 'settings') {
   Stop-Process -Id $a.Id -Force; Start-Sleep 1
 }
 
+# The other choices for the taskbar, and a stage as it was set in the first version.
+Change { param($s) $s.light.taskbar = 'Over'; $s.stage.backdrop = 'Black' }
+$a = Start-Process $lyra -ArgumentList '--tray' -PassThru
+Start-Sleep 5
+$most = (1..8 | ForEach-Object { Start-Sleep -Milliseconds 400; Coloured (Shot '9-over-taskbar') 0 ($r.T+2) $w ($r.B-1) } | Measure-Object -Maximum).Maximum
+Check 'the light can go over the taskbar' ((InFront (Overlay) $bar) -and $most -gt $plain + 200)
+Keys @($ctrl, $alt, 0x4B); Start-Sleep 3
+$i = Shot '9-black-stage'
+$c = $i.GetPixel([int]($w*0.25), [int]($h*0.8))
+Check 'the stage can be black' ($c.R -lt 12 -and $c.G -lt 12 -and $c.B -lt 12)
+Stop-Process -Id $a.Id -Force; Start-Sleep 1
+Change { param($s) $s.light.taskbar = 'Behind'; $s.stage.backdrop = 'Picture'; $s.stage.picture = "$here\cover.png"; $s.stage.blur = 0; $s.stage.face = 'Flip' }
+
 $a = Start-Process $lyra -ArgumentList '/s' -PassThru
 Start-Sleep 4
 $i = Shot '9-screen-saver'
-Check 'the screen saver runs' (-not $a.HasExited -and $i.GetPixel([int]($w*0.25), [int]($h*0.8)).R -lt 60)
+Check 'the screen saver runs' (-not $a.HasExited -and (Covered $i))
+Check 'with a picture of its own' ((Coloured $i ($w*0.6) ($h*0.6) ($w*0.95) ($h*0.95)) -gt 60)
 [W]::SetCursorPos(300, 300) | Out-Null; [W]::mouse_event(1, 60, 60, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200; [W]::mouse_event(1, 60, 60, 0, [IntPtr]::Zero)
 Start-Sleep 3
 Check 'moving the mouse ends it' $a.HasExited

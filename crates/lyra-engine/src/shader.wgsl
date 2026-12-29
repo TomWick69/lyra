@@ -1,6 +1,7 @@
 struct Globals {
     size: vec2f,
-    time: f32,
+    // From the cover before, at 0, to this one, at 1.
+    fade: f32,
     atlas: f32,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -8,6 +9,13 @@ struct Globals {
 @group(1) @binding(1) var smp: sampler;
 @group(1) @binding(2) var cover: texture_2d<f32>;
 @group(1) @binding(3) var soft: texture_2d<f32>;
+// The cover before it, and a picture of the listener's own.
+@group(1) @binding(4) var old_cover: texture_2d<f32>;
+@group(1) @binding(5) var old_soft: texture_2d<f32>;
+@group(1) @binding(6) var picture: texture_2d<f32>;
+// What is behind the stage, and the cover before it, blurred beforehand.
+@group(1) @binding(7) var haze: texture_2d<f32>;
+@group(1) @binding(8) var old_haze: texture_2d<f32>;
 
 struct In {
     @location(0) p0: vec4f,
@@ -30,6 +38,9 @@ struct V {
     @location(3) @interpolate(flat) a: vec4f,
     @location(4) @interpolate(flat) b: vec4f,
     @location(5) @interpolate(flat) m: vec4f,
+    // A band to stay inside: a direction, and how far along it the band starts and ends.
+    @location(6) @interpolate(flat) band: vec4f,
+    @location(7) at: vec2f,
 };
 
 @vertex
@@ -49,12 +60,23 @@ fn vs(@builtin(vertex_index) i: u32, q: In) -> V {
     o.a = q.a;
     o.b = q.b;
     o.m = q.m;
+    o.band = vec4f(q.p0.w, q.p1.w, q.p2.w, q.p3.w);
+    o.at = p.xy;
     return o;
+}
+
+fn in_band(v: V) -> f32 {
+    if v.band.x == 0.0 && v.band.y == 0.0 { return 1.0; }
+    let d = dot(v.band.xy, v.at);
+    return clamp(d - v.band.z + 0.5, 0.0, 1.0) * clamp(v.band.w - d + 0.5, 0.0, 1.0);
 }
 
 fn noise(p: vec2f) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
 }
+
+// How far outside a letter its distances reach, in atlas texels.
+const SPREAD: f32 = 24.0;
 
 // Distance to the letter's edge in atlas texels, positive inside.
 fn glyph(uv: vec2f, r: vec4f) -> f32 {
@@ -62,35 +84,54 @@ fn glyph(uv: vec2f, r: vec4f) -> f32 {
     return textureSampleLevel(atlas, smp, c / g.atlas, 0.0).r - length(uv - c);
 }
 
+// Texels a pixel covers, measured across the letter's nearest edge. A stretched letter
+// has fine edges one way and coarse ones the other.
+fn edge_of(uv: vec2f, r: vec4f, dx: vec2f, dy: vec2f, unit: f32) -> f32 {
+    let wide = length(vec2f(dx.x, dy.x));
+    let tall = length(vec2f(dx.y, dy.y));
+    if max(wide, tall) < 1.3 * min(wide, tall) { return unit; }
+    let slope = vec2f(
+        glyph(uv + vec2f(0.75, 0.0), r) - glyph(uv - vec2f(0.75, 0.0), r),
+        glyph(uv + vec2f(0.0, 0.75), r) - glyph(uv - vec2f(0.0, 0.75), r),
+    );
+    let steep = length(slope);
+    if steep < 0.05 { return unit; }
+    let n = slope / steep;
+    return length(vec2f(dot(n, dx), dot(n, dy)));
+}
+
+// How much of a pixel the letter covers. `hollow` leaves only its outline.
+fn ink(d: f32, hollow: f32, edge: f32) -> f32 {
+    let k = clamp(d / edge + 0.5, 0.0, 1.0);
+    if hollow <= 0.0 { return k; }
+    let line = max(2.1, edge * 1.35);
+    return k - hollow * clamp((d - line) / edge + 0.5, 0.0, 1.0);
+}
+
 fn box(p: vec2f, half: vec2f, r: f32) -> f32 {
     let q = abs(p) - half + r;
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2f(0.0))) - r;
 }
 
-fn rect_cover(p: vec2f, a: vec4f, edge: f32) -> f32 {
-    var d = box(p, a.xy, a.z);
-    if a.w > 0.0 {
-        d = abs(d + a.w * 0.5) - a.w * 0.5;
-    }
-    return clamp(0.5 - d / edge, 0.0, 1.0);
+// Distance to a box's edge, or to that of its outline. Negative inside.
+fn rect_edge(p: vec2f, a: vec4f) -> f32 {
+    let d = box(p, a.xy, a.z);
+    if a.w <= 0.0 { return d; }
+    return abs(d + a.w * 0.5) - a.w * 0.5;
 }
 
 const TAPS: i32 = 14;
 
-// Pixels between two samples along the motion.
-fn step_of(m: vec4f) -> f32 {
-    return length(m.xy) / f32(TAPS);
-}
-
-// The offset of one of many samples that together make motion and focus blur.
-fn tap(i: i32, n: f32, m: vec4f) -> vec2f {
+// One of many samples that together make motion and focus blur: how far along the way it
+// moved, and pixels to the side. `stride` is the pixels between two samples along the way.
+fn tap(i: i32, n: f32, stride: f32, blur: f32) -> vec3f {
     let f = f32(i);
     // Even steps leave no grain; far-apart ones need a little to hide the gaps.
-    let grain = clamp(step_of(m) - 1.2, 0.0, 1.0) * (n - 0.5);
+    let grain = clamp(stride - 1.2, 0.0, 1.0) * (n - 0.5);
     let along = (f + 0.5 + grain) / f32(TAPS) - 0.5;
     let a = f * 2.39996323 + n * 6.2831853;
-    let r = sqrt((f + 0.5) / f32(TAPS)) * max(m.z, 0.0) * 1.35;
-    return m.xy * along + r * vec2f(cos(a), sin(a));
+    let r = sqrt((f + 0.5) / f32(TAPS)) * max(blur, 0.0) * 1.35;
+    return vec3f(along, r * cos(a), r * sin(a));
 }
 
 fn hash21(p: vec2f) -> f32 {
@@ -125,6 +166,7 @@ fn light(v: V) -> vec4f {
 
     // The band thins to a point at both ends.
     let u = fract(s - phase);
+    if u > span && still < 0.5 { return vec4f(0.0); }
     var body = smoothstep(0.0, 0.3 * span, u) * (1.0 - smoothstep(0.7 * span, span, u));
     let tip = body;
     body = mix(body, 0.82 + 0.18 * sin(t * 1.3 + s * 6.2831853), still);
@@ -153,17 +195,129 @@ fn fold(p: vec2f) -> vec2f {
     return 0.5 + 0.47 * sin((p - 0.5) * 2.3);
 }
 
-fn backdrop(v: V) -> vec3f {
-    let t = g.time * 0.05;
-    let p = v.uv;
+// The cover's colours, and nothing of its shapes.
+fn colours(p: vec2f, t: f32) -> vec3f {
     let a = vec2f(sin(t * 1.3 + p.y * 2.1), cos(t + p.x * 1.7)) * 0.22;
     let b = vec2f(cos(t * 0.7 - p.y * 1.3), sin(t * 1.1 + p.x * 2.3)) * 0.27;
-    let c1 = textureSampleLevel(soft, smp, fold(p * 0.6 + 0.2 + a), 0.0).rgb;
-    let c2 = textureSampleLevel(soft, smp, fold(1.0 - p * 0.55 - 0.2 + b), 0.0).rgb;
+    let p1 = fold(p * 0.6 + 0.2 + a);
+    let p2 = fold(1.0 - p * 0.55 - 0.2 + b);
     let m = 0.5 + 0.5 * sin(t * 1.9 + p.x * 3.0 - p.y * 2.0);
-    let c = mix(c1, c2, m);
-    let vignette = 1.0 - 0.55 * dot(p - 0.5, p - 0.5) * 2.0;
-    return c * v.color.rgb * vignette + (noise(v.pos.xy) - 0.5) / 160.0;
+    let c = mix(textureSampleLevel(soft, smp, p1, 0.0).rgb, textureSampleLevel(soft, smp, p2, 0.0).rgb, m);
+    if g.fade >= 1.0 { return c; }
+    return mix(mix(textureSampleLevel(old_soft, smp, p1, 0.0).rgb, textureSampleLevel(old_soft, smp, p2, 0.0).rgb, m), c, g.fade);
+}
+
+// One level of a picture as a smooth surface through its texels, however far it is enlarged.
+fn spline(t: texture_2d<f32>, uv: vec2f, level: f32) -> vec3f {
+    let size = vec2f(textureDimensions(t, i32(level)));
+    let p = uv * size - 0.5;
+    let f = fract(p);
+    let near = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    let far = f * f * f / 6.0;
+    let first = near + pow(1.0 - f, vec2f(3.0)) / 6.0;
+    let a = (p - f - 0.5 + near / first) / size;
+    let b = (p - f + 1.5 + far / (1.0 - first)) / size;
+    return mix(
+        mix(textureSampleLevel(t, smp, b, level).rgb, textureSampleLevel(t, smp, vec2f(a.x, b.y), level).rgb, first.x),
+        mix(textureSampleLevel(t, smp, vec2f(b.x, a.y), level).rgb, textureSampleLevel(t, smp, a, level).rgb, first.x),
+        first.y,
+    );
+}
+
+// How far down its smaller sizes a picture is taken from, to be blurred so much.
+fn depth(t: texture_2d<f32>, blur: f32) -> f32 {
+    let size = vec2f(textureDimensions(t, 0));
+    return blur * (log2(max(size.x, size.y)) - 3.6);
+}
+
+fn blurred(t: texture_2d<f32>, uv: vec2f, depth: f32) -> vec3f {
+    let last = f32(textureNumLevels(t)) - 1.0;
+    let level = clamp(depth, 0.0, last);
+    let k = fract(level);
+    let sharp = spline(t, uv, floor(level));
+    if k < 0.01 { return sharp; }
+    return mix(sharp, spline(t, uv, min(floor(level) + 1.0, last)), k);
+}
+
+// A picture that fills the screen, drifting a little, out of focus by `blur`. `hazy` is the
+// same picture with that done already.
+fn filling(t: texture_2d<f32>, hazy: texture_2d<f32>, p: vec2f, screen: vec2f, time: f32, blur: f32) -> vec3f {
+    let size = vec2f(textureDimensions(t, 0));
+    let wide = screen.x / screen.y * size.y / size.x;
+    let part = select(vec2f(wide, 1.0), vec2f(1.0, 1.0 / wide), wide > 1.0) * (0.92 + 0.03 * sin(time * 0.6));
+    let uv = 0.5 + (p - 0.5) * part + (1.0 - part) * 0.25 * vec2f(sin(time * 0.4), cos(time * 0.5));
+    let deep = depth(t, blur);
+    // With at least four of its pixels to every one that is left of the picture.
+    if max(size.x, size.y) <= 160.0 * exp2(floor(deep)) { return textureSampleLevel(hazy, smp, uv, 0.0).rgb; }
+    // Never finer than the screen can show.
+    return blurred(t, uv, max(deep, log2(max(part.x * size.x / screen.x, 1.0))));
+}
+
+// Fills a small texture with a blurred picture. `g.fade` is how blurred.
+@vertex
+fn vs_haze(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+@fragment
+fn fs_haze(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    return vec4f(blurred(picture, at.xy / g.size, depth(picture, g.fade)), 1.0);
+}
+
+fn backdrop(v: V) -> vec3f {
+    let time = v.a.x;
+    let blur = v.a.y;
+    let kind = v.a.z;
+    let p = v.uv;
+    var c: vec3f;
+    if kind < 0.5 {
+        c = colours(p, time);
+    } else if kind > 1.5 {
+        c = filling(picture, haze, p, v.m.xy, time, blur);
+    } else {
+        c = filling(cover, haze, p, v.m.xy, time, blur);
+        if g.fade < 1.0 { c = mix(filling(old_cover, old_haze, p, v.m.xy, time, blur), c, g.fade); }
+    }
+    let grey = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+    // Blur and shade both take some of the colour with them.
+    if kind > 0.5 { c = max(mix(vec3f(grey), c, 1.0 + 0.4 * blur + 0.3 * v.b.x), vec3f(0.0)); }
+    // Bright parts give way most, and what is behind the words more than the rest.
+    let dark = v.b.x;
+    let far = (p - v.b.yz) / vec2f(0.42, 0.26);
+    let words = exp(-dot(far, far) * 0.5);
+    c *= (1.0 - 0.42 * dark) / (1.0 + dark * (2.1 * grey + 0.9 * words));
+    let corner = 1.0 - 1.1 * dot(p - 0.5, p - 0.5);
+    return c * v.color.rgb * corner + (noise(v.pos.xy) - 0.5) / 160.0;
+}
+
+// A thread along the curve from (0, 0) to (a.x, 0), pulled towards a.yz.
+fn thread(v: V, dx: vec2f, dy: vec2f, unit: f32) -> vec4f {
+    let end = vec2f(v.a.x, 0.0);
+    let b = 2.0 * v.a.yz;
+    let c = end - b;
+    // From the nearest point of the straight line, close in on the nearest of the curve.
+    var t = clamp(v.uv.x / max(end.x, 0.001), 0.0, 1.0);
+    for (var i = 0; i < 3; i++) {
+        let r = (b + c * t) * t - v.uv;
+        let along = b + 2.0 * c * t;
+        let speed = dot(along, along);
+        t = clamp(t - dot(r, along) / max(speed + 2.0 * dot(r, c), 0.25 * speed + 0.001), 0.0, 1.0);
+    }
+    let off = v.uv - (b + c * t) * t;
+    let d = length(off);
+    // Moving sideways, or out of focus, it is spread thinner over more pixels.
+    let sweep = abs(dot(dx * v.m.x + dy * v.m.y, off / max(d, 0.0001)));
+    let f = unit * (1.0 + 2.0 * max(v.m.z, 0.0)) + sweep;
+    // A leaf swells in the middle; anything else goes evenly from one width to the other.
+    let half = 0.5 * mix(mix(v.b.x, v.b.y, t), v.b.x * 4.0 * t * (1.0 - t), v.b.z);
+    let sharp = max(min(half, d + 0.5 * f) - max(-half, d - 0.5 * f), 0.0) / f;
+    // Wide smears fade out at the sides instead of ending in an edge.
+    let wide = clamp((f - 2.0 * half) / unit - 1.0, 0.0, 1.0);
+    var k = mix(sharp, min(2.0 * half / (0.8 * f), 1.0) * exp(-4.0 * d * d / (0.56 * f * f)), wide);
+    // Fine and smeared threads are cut square, so that pieces meet without a bright spot.
+    let past = abs(dot(off, normalize(b + 2.0 * c * t + vec2f(0.0001, 0.0))));
+    k *= mix(1.0, clamp(1.0 - past / unit, 0.0, 1.0), clamp(2.0 - half / unit + sweep / unit, 0.0, 1.0));
+    let col = mix(v.color, v.color2, t);
+    return vec4f(col.rgb, 1.0) * (col.a * k);
 }
 
 @fragment
@@ -174,6 +328,13 @@ fn fs(v: V) -> @location(0) vec4f {
     let unit = max(sqrt(abs(dx.x * dy.y - dx.y * dy.x)), 1e-5);
     let kind = v.m.w;
     let moving = dot(v.m.xy, v.m.xy) > 0.2 || v.m.z > 0.35;
+    // Which way it moved, in local units. The pieces of a letter bent by a lens are told, as
+    // each would work it out a little differently, and the letter would come apart.
+    let way = select(dx * v.m.x + dy * v.m.y, v.m.xy, kind > 0.1 && kind < 0.5);
+    let stride = length(way) / unit / f32(TAPS);
+    // The furthest a sample lands from here. Where the edge is further away still, one is
+    // as good as all of them.
+    let far = 0.5 * length(way) + length(vec4f(dx, dy)) * (1.0 + 2.0 * max(v.m.z, 0.0));
     var c = v.color;
     var k = 0.0;
 
@@ -181,43 +342,46 @@ fn fs(v: V) -> @location(0) vec4f {
         if v.m.z < -0.5 {
             // The dark halo behind a letter.
             let d = glyph(v.uv - dy * 1.5, v.b) + v.a.x;
-            k = pow(clamp(1.0 + min(d, 0.0) / (v.a.y * 0.92), 0.0, 1.0), 2.0);
-            return vec4f(0.0, 0.0, 0.0, k * c.a);
+            k = pow(clamp(1.0 + min(d, 0.0) / (SPREAD * 0.92), 0.0, 1.0), 2.0) * (1.0 - 0.7 * v.a.y);
+            return vec4f(0.0, 0.0, 0.0, k * c.a * in_band(v));
         }
-        if moving {
+        let d = glyph(v.uv, v.b) + v.a.x;
+        if d < -far - 1.0 || v.a.y <= 0.0 && d > far + 1.0 {
+            k = step(0.0, d);
+        } else if moving {
             let n = noise(v.pos.xy);
-            let edge = unit * max(max(1.0, v.m.z * 1.1), min(step_of(v.m) * 1.2, 2.5));
+            let edge = unit * max(max(1.0, v.m.z * 1.1), min(stride * 1.2, 2.5));
             for (var i = 0; i < TAPS; i++) {
-                let o = tap(i, n, v.m);
-                k += clamp((glyph(v.uv + dx * o.x + dy * o.y, v.b) + v.a.x) / edge + 0.5, 0.0, 1.0);
+                let o = tap(i, n, stride, v.m.z);
+                k += ink(glyph(v.uv + way * o.x + dx * o.y + dy * o.z, v.b) + v.a.x, v.a.y, edge);
             }
             k /= f32(TAPS);
         } else {
-            k = clamp((glyph(v.uv, v.b) + v.a.x) / unit + 0.5, 0.0, 1.0);
+            k = ink(d, v.a.y, edge_of(v.uv, v.b, dx, dy, unit));
         }
         if v.a.z > 0.0 {
-            let d = glyph(v.uv, v.b) + v.a.x;
-            let halo = pow(clamp(1.0 + min(d, 0.0) / (v.a.y * 0.95), 0.0, 1.0), 2.4) * 0.62 * v.a.z;
+            let halo = pow(clamp(1.0 + min(d, 0.0) / (SPREAD * 0.95), 0.0, 1.0), 2.4) * 0.62 * v.a.z;
             k = k + (1.0 - k) * min(halo, 1.0);
         }
         if v.a.w > -9000.0 {
             c = mix(v.color, v.color2, clamp((v.uv.x - v.a.w) / unit + 0.5, 0.0, 1.0));
         } else {
             let span = v.b.zw - v.b.xy;
-            c = mix(v.color, v.color2, clamp((v.uv.x - v.b.x - v.a.y) / max(span.x - 2.0 * v.a.y, 1.0), 0.0, 1.0));
+            c = mix(v.color, v.color2, clamp((v.uv.x - v.b.x - SPREAD) / max(span.x - 2.0 * SPREAD, 1.0), 0.0, 1.0));
         }
         k *= c.a;
     } else if kind < 1.5 {
-        let edge = unit * max(1.0, min(step_of(v.m) * 1.2, 2.5)) + v.b.x * 2.0;
-        if moving {
+        let edge = unit * max(1.0, min(stride * 1.2, 2.5)) + v.b.x * 2.0;
+        let d = rect_edge(v.uv, v.a);
+        if moving && abs(d) < far + 0.5 * edge {
             let n = noise(v.pos.xy);
             for (var i = 0; i < TAPS; i++) {
-                let o = tap(i, n, v.m);
-                k += rect_cover(v.uv + dx * o.x + dy * o.y, v.a, edge);
+                let o = tap(i, n, stride, v.m.z);
+                k += clamp(0.5 - rect_edge(v.uv + way * o.x + dx * o.y + dy * o.z, v.a) / edge, 0.0, 1.0);
             }
             k /= f32(TAPS);
         } else {
-            k = rect_cover(v.uv, v.a, edge);
+            k = clamp(0.5 - d / edge, 0.0, 1.0);
         }
         if v.b.x > 0.0 {
             k = k * k * (3.0 - 2.0 * k);
@@ -226,9 +390,10 @@ fn fs(v: V) -> @location(0) vec4f {
         k *= c.a;
     } else if kind < 2.5 {
         let uv = mix(v.b.xy, v.b.zw, v.uv / (2.0 * v.a.xy) + 0.5);
-        let sharp = textureSampleLevel(cover, smp, uv, clamp(log2(unit * 640.0 / (2.0 * v.a.x) * (v.b.z - v.b.x)), 0.0, 6.0));
-        let blurry = textureSampleLevel(soft, smp, uv, 0.0);
-        c = vec4f(mix(sharp.rgb, blurry.rgb, v.a.w) * v.color.rgb, v.color.a);
+        let level = clamp(log2(unit * 640.0 / (2.0 * v.a.x) * (v.b.z - v.b.x)), 0.0, 6.0);
+        var art = textureSampleLevel(cover, smp, uv, level).rgb;
+        if g.fade < 1.0 { art = mix(textureSampleLevel(old_cover, smp, uv, level).rgb, art, g.fade); }
+        c = vec4f(art * v.color.rgb, v.color.a);
         // color2.xy: how far the sides, and the bottom, fade in from the edge.
         let inset = v.a.xy - abs(v.uv);
         let sides = smoothstep(0.0, max(v.color2.x, 0.001), inset.x);
@@ -239,9 +404,11 @@ fn fs(v: V) -> @location(0) vec4f {
     } else if kind < 3.5 {
         let l = light(v);
         return vec4f(l.rgb * l.a, l.a);
-    } else {
+    } else if kind < 4.5 {
         let b = backdrop(v);
         return vec4f(b * v.color.a, v.color.a);
+    } else {
+        return thread(v, dx, dy, unit) * in_band(v);
     }
-    return vec4f(c.rgb * k, k);
+    return vec4f(c.rgb * k, k) * in_band(v);
 }

@@ -10,7 +10,6 @@ mod lyrics;
 mod model;
 mod overlay;
 mod player;
-mod stage;
 mod system;
 mod tray;
 mod ui;

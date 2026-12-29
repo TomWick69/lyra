@@ -45,9 +45,10 @@ pub struct Overlay {
     target: Target,
     slot: Slot,
     pub shown: bool,
-    /// What is on the glass now.
-    last: Vec<Quad>,
-    pub taskbar: f32,
+    /// What is on the glass now, and how far a new cover had faded in.
+    last: (Vec<Quad>, f32),
+    /// What the taskbar takes from each side: left, top, right, bottom.
+    pub taskbar: [f32; 4],
 }
 
 impl Overlay {
@@ -81,7 +82,7 @@ impl Overlay {
         let mut target = gfx.target(window.clone(), true, true)?;
         target.resize(area.size.0, area.size.1);
         let taskbar = system::taskbar(&window);
-        Ok(Overlay { area, window, target, slot: Slot::default(), shown: false, last: Vec::new(), taskbar })
+        Ok(Overlay { area, window, target, slot: Slot::default(), shown: false, last: Default::default(), taskbar })
     }
 
     pub fn size(&self) -> (f32, f32) {
@@ -90,7 +91,7 @@ impl Overlay {
 
     pub fn resize(&mut self, w: u32, h: u32) {
         self.target.resize(w, h);
-        self.last.clear();
+        self.last.0.clear();
     }
 
     /// Puts it over the display again if something moved it.
@@ -105,7 +106,7 @@ impl Overlay {
         self.taskbar = system::taskbar(&self.window);
     }
 
-    /// Lets the pointer and keyboard in, or not.
+    /// Lets the pointer and keyboard in, or not. Has to be put in its place again after.
     pub fn solid(&self, on: bool) {
         self.window.set_cursor_visible(!on);
         system::make_overlay(&self.window, !on);
@@ -118,9 +119,10 @@ impl Overlay {
         }
     }
 
-    pub fn changed(&self, quads: &[Quad]) -> bool {
-        self.last.len() != quads.len()
-            || bytemuck::cast_slice::<Quad, u8>(&self.last) != bytemuck::cast_slice::<Quad, u8>(quads)
+    pub fn changed(&self, quads: &[Quad], fade: f32) -> bool {
+        self.last.1 != fade
+            || self.last.0.len() != quads.len()
+            || bytemuck::cast_slice::<Quad, u8>(&self.last.0) != bytemuck::cast_slice::<Quad, u8>(quads)
     }
 
     pub fn set_paced(&mut self, on: bool) {
@@ -128,18 +130,19 @@ impl Overlay {
     }
 
     /// Draws, and says whether it reached the display.
-    pub fn present(&mut self, gfx: &Gfx, quads: Vec<Quad>, time: f32) -> bool {
+    pub fn present(&mut self, gfx: &Gfx, quads: Vec<Quad>) -> bool {
         let Some(frame) = self.target.frame(&gfx.device) else { return false };
         let view = frame.texture.create_view(&Default::default());
         let format = self.target.config.format;
-        {
+        let fade = {
             let mut e = gfx.engine.lock().unwrap();
-            e.gpu.prepare(&mut self.slot, self.target.size(), time, &quads);
+            e.gpu.prepare(&mut self.slot, self.target.size(), &quads);
             e.gpu.render(&view, format, &self.slot, wgpu::Color::TRANSPARENT);
-        }
+            e.gpu.fade
+        };
         self.window.pre_present_notify();
         gfx.queue.present(frame);
-        self.last = quads;
+        self.last = (quads, fade);
         true
     }
 }

@@ -3,8 +3,10 @@
 use crate::audio::Beat;
 use crate::lyrics::{Found, Outcome, Store};
 use crate::player::{Event, Kind, Playing};
+use lyra_core::settings::Backdrop;
 use lyra_core::{demo, PlaybackClock, Settings, Song, Theme, Track};
-use std::path::PathBuf;
+use lyra_engine::gpu::{self, Picture};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,7 +40,20 @@ pub struct Search {
 pub enum Reply {
     Lyrics(String, Outcome),
     Results(Result<Vec<Found>, String>),
+    /// The song it is for, which one it was, and its pixels and colours.
+    Cover(String, u64, Option<(Vec<u8>, Theme)>),
+    /// The listener's own picture, by its path.
+    Picture(String, Option<Picture>),
+    /// A picture file was chosen for the stage.
+    Chosen(PathBuf),
 }
+
+type Cover = Option<(Arc<Vec<u8>>, Theme)>;
+
+/// Seconds the colours take from one cover to the next.
+const COVER_FADE: f32 = 0.9;
+/// Seconds before asking again when nobody could be reached, and the longest they grow to.
+const RETRY: [u64; 2] = [15, 240];
 
 pub struct Model {
     pub settings: Settings,
@@ -51,14 +66,27 @@ pub struct Model {
     demo_from: Instant,
     pub key: String,
     pub track: Track,
+    /// Title and artist of the song before, and when it gave way to this one.
+    pub before: (String, String),
+    pub track_at: Instant,
     pub song: Arc<Song>,
     /// Goes up with every new `song`, so its letters can be prepared.
     pub song_id: u64,
     pub state: LyricState,
+    /// When to look for lyrics again, and how long the wait was.
+    retry: Option<(Instant, u64)>,
     pub clock: PlaybackClock,
     /// Cover pixels, square, and a number that goes up when they change.
     pub cover: Option<Arc<Vec<u8>>>,
     pub cover_id: u64,
+    /// The last cover the player gave, by song. The demo covers it up for a while.
+    given: (String, Cover),
+    asked: u64,
+    /// The listener's own picture: the file it came from, its pixels until the GPU has them,
+    /// and whether there is one to show.
+    picture_from: String,
+    pub picture: Option<Picture>,
+    pub has_picture: bool,
     theme_from: Theme,
     theme_to: Theme,
     theme_at: Instant,
@@ -77,6 +105,12 @@ pub struct Model {
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
+/// By its name.
+pub fn is_picture(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    ["jpg", "jpeg", "png", "webp", "bmp"].contains(&ext.as_str())
+}
+
 impl Model {
     pub fn new(dir: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Model {
         let settings = Settings::load(&dir.join("settings.json"));
@@ -92,12 +126,20 @@ impl Model {
             demo_from: now,
             key: String::new(),
             track: Track::default(),
+            before: Default::default(),
+            track_at: now,
             song: Arc::new(Song::default()),
             song_id: 0,
             state: LyricState::Idle,
+            retry: None,
             clock: PlaybackClock::new(now),
             cover: None,
             cover_id: 0,
+            given: Default::default(),
+            asked: 0,
+            picture_from: String::new(),
+            picture: None,
+            has_picture: false,
             theme_from: Theme::default(),
             theme_to: Theme::default(),
             theme_at: now,
@@ -186,18 +228,27 @@ impl Model {
         self.touch();
     }
 
-    pub fn cover_theme(&self, now: Instant) -> Theme {
-        let x = now.saturating_duration_since(self.theme_at).as_secs_f32() / 0.9;
-        self.theme_from.mix(self.theme_to, lyra_engine::ease::smooth(x))
+    /// How far the change from the last cover to this one has come, 0 to 1.
+    pub fn cover_fade(&self, now: Instant) -> f32 {
+        lyra_engine::ease::smooth(now.saturating_duration_since(self.theme_at).as_secs_f32() / COVER_FADE)
     }
 
-    fn set_cover(&mut self, pixels: Option<Vec<u8>>) {
+    pub fn cover_theme(&self, now: Instant) -> Theme {
+        self.theme_from.mix(self.theme_to, self.cover_fade(now))
+    }
+
+    fn set_cover(&mut self, new: Cover) {
         let now = Instant::now();
         self.theme_from = self.cover_theme(now);
-        self.theme_to = pixels.as_deref().map_or_else(Theme::default, Theme::from_cover);
+        (self.cover, self.theme_to) = new.map_or((None, Theme::default()), |(p, t)| (Some(p), t));
         self.theme_at = now;
-        self.cover = pixels.map(Arc::new);
         self.cover_id += 1;
+    }
+
+    fn set_track(&mut self, track: Track) {
+        let old = std::mem::replace(&mut self.track, track);
+        self.before = (old.title, old.artist);
+        self.track_at = Instant::now();
     }
 
     fn set_song(&mut self, song: Song) {
@@ -208,12 +259,15 @@ impl Model {
     pub fn start_demo(&mut self) {
         self.demo = true;
         self.demo_from = Instant::now();
-        self.track = demo::track();
+        self.set_track(demo::track());
         self.key = "demo".into();
         let song = Song::new(&self.track, &demo::lyrics());
         self.set_song(song);
         self.state = LyricState::Ready("Built-in demo".into(), true);
-        self.set_cover(Some(demo::cover(lyra_engine::gpu::COVER as usize)));
+        self.retry = None;
+        let cover = demo::cover(gpu::COVER as usize);
+        let theme = Theme::from_cover(&cover);
+        self.set_cover(Some((Arc::new(cover), theme)));
     }
 
     pub fn seek_demo(&mut self, to: f64) {
@@ -234,8 +288,9 @@ impl Model {
 
     fn clear(&mut self) {
         self.key.clear();
-        self.track = Track::default();
+        self.set_track(Track::default());
         self.state = LyricState::Idle;
+        self.retry = None;
         self.set_song(Song::default());
         self.set_cover(None);
     }
@@ -266,7 +321,11 @@ impl Model {
                 let key = p.track.key();
                 if key != self.key {
                     self.key = key;
-                    self.track = p.track.clone();
+                    self.set_track(p.track.clone());
+                    // The cover may have come during the demo, and will not come again.
+                    if self.given.0 == self.key {
+                        self.set_cover(self.given.1.clone());
+                    }
                     // The old song's position can linger for a moment after a change.
                     let fresh = p.at + Duration::from_secs(1) > now || p.position > 4.0;
                     let start = if fresh { p.position } else { 0.0 };
@@ -283,11 +342,70 @@ impl Model {
                 self.playing = Some(p);
             }
             Event::Art(key, bytes) => {
-                if key == self.key && !self.demo {
-                    let pixels = bytes.and_then(|b| lyra_engine::gpu::decode_cover(&b));
-                    self.set_cover(pixels);
-                }
+                // Unpacking takes long enough to be seen in whatever is moving.
+                self.asked += 1;
+                let (n, tx, wake) = (self.asked, self.reply_tx.clone(), self.wake.clone());
+                std::thread::spawn(move || {
+                    let cover = bytes.and_then(|b| gpu::decode_cover(&b)).map(|p| {
+                        let theme = Theme::from_cover(&p);
+                        (p, theme)
+                    });
+                    let _ = tx.send(Reply::Cover(key, n, cover));
+                    wake();
+                });
             }
+        }
+    }
+
+    /// What has to be done now and then: asking again when there was no connection.
+    pub fn tick(&mut self, now: Instant) {
+        if let Some((at, wait)) = self.retry.filter(|r| now >= r.0) {
+            // Not a third time before the second has been answered.
+            self.retry = Some((at + Duration::from_secs(wait + 60), wait));
+            self.ask();
+        }
+        self.want_picture();
+    }
+
+    /// Opens the listener's own picture once the stage is to show it.
+    pub fn want_picture(&mut self) {
+        let s = &self.settings.stage;
+        if s.backdrop != Backdrop::Picture || s.picture == self.picture_from {
+            return;
+        }
+        self.picture_from = s.picture.clone();
+        self.has_picture = false;
+        if s.picture.is_empty() {
+            return;
+        }
+        let (path, tx, wake) = (s.picture.clone(), self.reply_tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let picture = std::fs::read(&path).ok().and_then(|b| Picture::read(&b));
+            let _ = tx.send(Reply::Picture(path, picture));
+            wake();
+        });
+    }
+
+    /// The GPU has lost what it was given.
+    pub fn picture_lost(&mut self) {
+        self.picture_from.clear();
+    }
+
+    pub fn use_picture(&mut self, path: &Path) {
+        self.settings.stage.picture = path.to_string_lossy().into_owned();
+        self.settings.stage.backdrop = Backdrop::Picture;
+        // The same file may have something new in it.
+        self.picture_from.clear();
+        self.want_picture();
+        self.touch();
+    }
+
+    /// Answers "choose a picture", from whichever thread asks.
+    pub fn on_chosen(&self) -> impl FnOnce(PathBuf) + Send + 'static {
+        let (tx, wake) = (self.reply_tx.clone(), self.wake.clone());
+        move |path| {
+            let _ = tx.send(Reply::Chosen(path));
+            wake();
         }
     }
 
@@ -297,6 +415,11 @@ impl Model {
             return;
         }
         self.state = LyricState::Looking;
+        self.retry = None;
+        self.ask();
+    }
+
+    fn ask(&self) {
         let (key, track, store) = (self.key.clone(), self.track.clone(), self.store.clone());
         let words = self.settings.word_sources;
         let (tx, wake) = (self.reply_tx.clone(), self.wake.clone());
@@ -338,7 +461,12 @@ impl Model {
         self.set_song(song);
     }
 
-    pub fn drop_file(&mut self, path: &std::path::Path) {
+    pub fn drop_file(&mut self, path: &Path) {
+        if is_picture(path) {
+            self.use_picture(path);
+            self.say("That picture is now behind the lyrics on the stage.");
+            return;
+        }
         if self.demo || self.track.is_empty() {
             self.say("Play the song first, then drop its lyrics here.");
             return;
@@ -355,13 +483,40 @@ impl Model {
     pub fn on_replies(&mut self) {
         while let Ok(r) = self.reply_rx.try_recv() {
             match r {
-                Reply::Lyrics(key, outcome) if key == self.key && !self.demo => match outcome {
-                    Outcome::Found(l) => self.show(&l),
-                    Outcome::None => self.state = LyricState::Missing,
-                    Outcome::Instrumental => self.state = LyricState::Instrumental,
-                    Outcome::Offline(e) => self.state = LyricState::Offline(e),
-                },
+                Reply::Lyrics(key, outcome) if key == self.key && !self.demo => {
+                    let waited = self.retry.take().map_or(0, |r| r.1);
+                    match outcome {
+                        Outcome::Found(l) => self.show(&l),
+                        Outcome::None => self.state = LyricState::Missing,
+                        Outcome::Instrumental => self.state = LyricState::Instrumental,
+                        Outcome::Offline(e) => {
+                            self.state = LyricState::Offline(e);
+                            let wait = (waited * 2).clamp(RETRY[0], RETRY[1]);
+                            self.retry = Some((Instant::now() + Duration::from_secs(wait), wait));
+                        }
+                    }
+                }
                 Reply::Lyrics(..) => {}
+                Reply::Cover(key, n, cover) => {
+                    // The last one asked for is the one to keep.
+                    if n < self.asked {
+                        continue;
+                    }
+                    self.given = (key, cover.map(|(p, t)| (Arc::new(p), t)));
+                    if self.given.0 == self.key && !self.demo {
+                        self.set_cover(self.given.1.clone());
+                    }
+                }
+                Reply::Picture(path, picture) => {
+                    if path == self.picture_from {
+                        if picture.is_none() {
+                            self.say("That picture could not be opened.");
+                        }
+                        self.has_picture = picture.is_some();
+                        self.picture = picture;
+                    }
+                }
+                Reply::Chosen(path) => self.use_picture(&path),
                 Reply::Results(r) => {
                     self.search.busy = false;
                     match r {
@@ -434,5 +589,104 @@ mod tests {
         assert_eq!(m.song_offset(), 0.0);
         m.on_player(Event::Playing(Some(playing("One", 50.0, false))));
         assert!((m.song_offset() - 0.2).abs() < 1e-9);
+    }
+
+    /// Waits for the threads the model has started.
+    fn settle(m: &mut Model, done: impl Fn(&Model) -> bool) {
+        for _ in 0..500 {
+            m.on_replies();
+            if done(m) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("nothing came back");
+    }
+
+    fn png(color: [u8; 3]) -> Arc<Vec<u8>> {
+        // A bitmap needs no encoder: a header, then rows of blue, green, red.
+        let (side, row) = (8u32, 24u32);
+        let mut b = b"BM".to_vec();
+        for v in [54 + row * side, 0, 54, 40, side, side, 1 | 24 << 16, 0, row * side, 0, 0, 0, 0] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend([color[2], color[1], color[0]].repeat((side * side) as usize));
+        Arc::new(b)
+    }
+
+    #[test]
+    fn the_cover_survives_the_demo() {
+        let mut m = model();
+        let p = playing("One", 5.0, false);
+        let key = p.track.key();
+        m.on_player(Event::Playing(Some(p)));
+        m.on_player(Event::Art(key.clone(), Some(png([200, 40, 40]))));
+        settle(&mut m, |m| m.cover.is_some());
+        let real = m.cover.clone().unwrap();
+        m.start_demo();
+        assert!(!Arc::ptr_eq(m.cover.as_ref().unwrap(), &real));
+        m.stop_demo();
+        assert!(Arc::ptr_eq(m.cover.as_ref().unwrap(), &real), "the player will not send it twice");
+        // One that comes while the demo runs is kept for later.
+        m.start_demo();
+        m.on_player(Event::Art(key, Some(png([40, 40, 200]))));
+        settle(&mut m, |m| m.given.1.as_ref().is_some_and(|c| !Arc::ptr_eq(&c.0, &real)));
+        m.stop_demo();
+        assert!(!Arc::ptr_eq(m.cover.as_ref().unwrap(), &real) && m.cover.as_ref().unwrap()[2] > 150);
+    }
+
+    #[test]
+    fn the_last_cover_asked_for_wins() {
+        let mut m = model();
+        let p = playing("One", 5.0, true);
+        let key = p.track.key();
+        m.on_player(Event::Playing(Some(p)));
+        m.asked = 2;
+        let cover = |v: u8| Some((vec![v; 4], Theme::default()));
+        m.reply_tx.send(Reply::Cover(key.clone(), 2, cover(2))).unwrap();
+        m.reply_tx.send(Reply::Cover(key, 1, cover(1))).unwrap();
+        m.on_replies();
+        assert_eq!(m.cover.as_ref().unwrap()[0], 2);
+    }
+
+    #[test]
+    fn asks_again_when_there_was_no_connection() {
+        let mut m = model();
+        m.on_player(Event::Playing(Some(playing("One", 5.0, true))));
+        let offline = |m: &mut Model| {
+            m.reply_tx.send(Reply::Lyrics(m.key.clone(), Outcome::Offline("no route".into()))).unwrap();
+            m.on_replies();
+        };
+        settle(&mut m, |m| m.state == LyricState::Missing);
+        offline(&mut m);
+        let (first, wait) = m.retry.unwrap();
+        assert_eq!(wait, RETRY[0]);
+        m.tick(first - Duration::from_secs(1));
+        assert_eq!(m.retry.unwrap().0, first, "not yet");
+        m.tick(first);
+        assert!(matches!(m.state, LyricState::Offline(_)) && m.retry.unwrap().0 > first);
+        settle(&mut m, |m| m.state == LyricState::Missing);
+        m.retry = Some((first, wait));
+        offline(&mut m);
+        assert_eq!(m.retry.unwrap().1, wait * 2, "less often each time");
+        // Another song starts afresh.
+        m.on_player(Event::Playing(Some(playing("Two", 5.0, true))));
+        assert!(m.retry.is_none() && m.state == LyricState::Looking);
+    }
+
+    #[test]
+    fn a_dropped_picture_goes_behind_the_stage() {
+        let mut m = model();
+        std::fs::create_dir_all(&m.dir).unwrap();
+        let file = m.dir.join("mine.bmp");
+        std::fs::write(&file, &**png([10, 200, 10])).unwrap();
+        m.drop_file(&file);
+        settle(&mut m, |m| m.has_picture);
+        assert_eq!(m.settings.stage.backdrop, Backdrop::Picture);
+        assert_eq!(m.picture.as_ref().map(|p| (p.width, p.height)), Some((8, 8)));
+        std::fs::write(&file, b"not a picture").unwrap();
+        m.drop_file(&file);
+        settle(&mut m, |m| !m.has_picture && m.notice.as_ref().is_some_and(|n| n.0.contains("could not")));
+        std::fs::remove_dir_all(&m.dir).unwrap();
     }
 }

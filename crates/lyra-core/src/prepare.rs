@@ -57,6 +57,8 @@ pub struct Song {
 const ROW: f64 = 26.0;
 const TWO_ROWS: f64 = 35.0;
 const ICON: f64 = 2.0;
+/// Seconds from one word to the next, at least.
+const QUICKEST: f64 = 0.05;
 /// How long a phrase lingers when nothing follows it.
 const LINGER: f64 = 2.2;
 
@@ -71,15 +73,19 @@ const SMALL_WORDS: &str = " a an the and or but if so to of in on at by for from
 
 impl Song {
     pub fn new(track: &Track, lyrics: &Lyrics) -> Song {
-        let mut words = Vec::new();
+        let mut words: Vec<SongWord> = Vec::new();
         let mut lines = Vec::new();
-        for l in lyrics.lines.iter().filter(|l| !l.words.is_empty()) {
+        let mut sung: Vec<&Line> = lyrics.lines.iter().filter(|l| !l.words.is_empty()).collect();
+        sung.sort_by(|a, b| a.start.total_cmp(&b.start));
+        for l in sung {
             let from = words.len();
+            let mut start = l.start;
             for w in &l.words {
+                start = w.start.max(start);
                 words.push(SongWord {
                     text: w.text.clone(),
-                    start: w.start,
-                    end: w.end.max(w.start + 0.01),
+                    start,
+                    end: w.end.max(start + 0.01),
                     space_after: w.space_after,
                     icon: icons::for_word(&w.text),
                     emphasis: false,
@@ -87,6 +93,17 @@ impl Song {
                 });
             }
             lines.push(SongLine { start: l.start, end: l.end, words: from..words.len(), other_voice: l.other_voice });
+        }
+        // The styles count on every word starting after the one before. Where one line runs
+        // into the next, its last words come early to make way, and words that share a time
+        // follow each other as fast as anyone can sing.
+        for i in (1..words.len()).rev() {
+            words[i - 1].start = words[i - 1].start.min(words[i].start);
+        }
+        for i in 1..words.len() {
+            let start = words[i].start.max(words[i - 1].start + QUICKEST);
+            words[i].start = start;
+            words[i].end = words[i].end.max(start + 0.01);
         }
         let phrases = phrases(&words, &lines);
         let title: Vec<String> = normalize(&crate::matcher::clean_title(&track.title))
@@ -305,6 +322,16 @@ mod tests {
         for p in &s.phrases {
             assert!(s.words[p.words()].iter().filter(|w| w.emphasis).count() <= 1);
         }
+    }
+
+    #[test]
+    fn words_stay_in_order_when_lines_overlap() {
+        let s = song("[00:01.00]<00:01.00>hold <00:01.50>on <00:03.50>tight\n[00:02.00]<00:02.00>while <00:01.10>we <00:02.60>sing", "x");
+        let starts: Vec<f64> = s.words.iter().map(|w| w.start).collect();
+        let want = [1.0, 1.5, 2.0, 2.05, 2.1, 2.6];
+        assert!(starts.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9), "{starts:?}");
+        assert!(s.words.iter().all(|w| w.end > w.start));
+        assert!(s.phrases.windows(2).all(|p| p[0].start <= p[1].start && p[0].leave <= p[1].start + 1e-9));
     }
 
     #[test]

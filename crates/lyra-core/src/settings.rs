@@ -1,5 +1,6 @@
 use crate::palette::Rgb;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -20,6 +21,17 @@ pub enum LightColors {
     Two,
 }
 
+/// Where the light is at the edge the taskbar is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Taskbar {
+    /// It passes behind the taskbar.
+    Behind,
+    /// It runs over it.
+    Over,
+    /// It turns the corner before it.
+    Beside,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Light {
@@ -32,8 +44,7 @@ pub struct Light {
     pub glow: f32,
     pub brightness: f32,
     pub speed: f32,
-    /// Stop above the taskbar instead of running over it.
-    pub avoid_taskbar: bool,
+    pub taskbar: Taskbar,
     /// Lit even when nothing is playing.
     pub always: bool,
 }
@@ -50,31 +61,68 @@ impl Default for Light {
             glow: 0.5,
             brightness: 1.0,
             speed: 0.5,
-            avoid_taskbar: false,
+            taskbar: Taskbar::Behind,
             always: false,
         }
     }
 }
 
+/// What is behind the lyrics on the stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Backdrop {
     Black,
-    /// The cover's colours, moving slowly.
+    /// The album art itself.
+    Art,
+    /// Only the cover's colours, moving slowly.
     Cover,
+    /// A picture of the listener's own.
+    Picture,
+}
+
+/// How the stage tells the time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClockFace {
+    Classic,
+    Stacked,
+    Flip,
+    Dial,
+    Words,
+    /// In the corner. Also used where a style needs the whole screen.
+    Small,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Stage {
     pub clock: bool,
+    pub face: ClockFace,
+    /// The cover, title and progress in the corner.
+    pub now_playing: bool,
     pub backdrop: Backdrop,
+    /// The file for [`Backdrop::Picture`].
+    pub picture: String,
+    pub blur: f32,
+    /// How much of the picture shows over black.
+    pub opacity: f32,
+    /// Shade over the picture, deepest behind the words.
+    pub darkness: f32,
     /// Lock Windows when the stage is dismissed.
     pub lock_on_exit: bool,
 }
 
 impl Default for Stage {
     fn default() -> Self {
-        Stage { clock: true, backdrop: Backdrop::Black, lock_on_exit: false }
+        Stage {
+            clock: true,
+            face: ClockFace::Classic,
+            now_playing: true,
+            backdrop: Backdrop::Art,
+            picture: String::new(),
+            blur: 0.6,
+            opacity: 0.85,
+            darkness: 0.5,
+            lock_on_exit: false,
+        }
     }
 }
 
@@ -95,6 +143,8 @@ pub struct Settings {
     pub secondary: Rgb,
     pub icons: bool,
     pub motion_blur: bool,
+    /// How unsteady the camera is in the styles that have one, 0 to 1.
+    pub shake: f32,
     /// Soft dark halo, so words stay readable over bright windows.
     pub shadow: f32,
     pub glow: f32,
@@ -148,6 +198,7 @@ impl Default for Settings {
             secondary: Rgb::hex(0xc24b49),
             icons: true,
             motion_blur: true,
+            shake: 0.5,
             shadow: 0.35,
             glow: 0.0,
             opacity: 1.0,
@@ -173,14 +224,56 @@ impl Default for Settings {
 impl Settings {
     /// Reads saved settings. A damaged file is set aside, never overwritten.
     pub fn load(path: &Path) -> Settings {
-        let Ok(text) = std::fs::read_to_string(path) else { return Settings::default() };
-        match serde_json::from_str::<Settings>(&text) {
-            Ok(s) => s.sane(),
-            Err(_) => {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
+            Err(_) => Vec::new(),
+        };
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(saved @ Value::Object(_)) => Settings::mend(saved).sane(),
+            _ => {
                 let _ = std::fs::rename(path, path.with_extension("damaged.json"));
                 Settings::default()
             }
         }
+    }
+
+    /// Takes every saved value that still makes sense. One that does not, from another
+    /// version or a slip of the hand, costs only itself.
+    fn mend(mut saved: Value) -> Settings {
+        // Until 0.1 this was a yes or no.
+        if saved["light"]["avoid_taskbar"] == true && saved["light"]["taskbar"].is_null() {
+            saved["light"]["taskbar"] = "Beside".into();
+        }
+        // And black was simply how the stage came, before it had anything better to show.
+        if let Some(stage) = saved["stage"].as_object_mut() {
+            if !stage.contains_key("face") && stage.get("backdrop").is_some_and(|b| b == "Black") {
+                stage.remove("backdrop");
+            }
+        }
+        if let Ok(s) = Settings::deserialize(&saved) {
+            return s;
+        }
+        let fits = |v: &Value| Settings::deserialize(v).is_ok();
+        let mut good = Value::Object(Default::default());
+        for (key, value) in saved.as_object().into_iter().flatten() {
+            good[key] = value.clone();
+            if fits(&good) {
+                continue;
+            }
+            good[key] = Value::Object(Default::default());
+            if !fits(&good) {
+                good.as_object_mut().unwrap().remove(key);
+                continue;
+            }
+            for (inner, value) in value.as_object().into_iter().flatten() {
+                good[key][inner] = value.clone();
+                if !fits(&good) {
+                    good[key].as_object_mut().unwrap().remove(inner);
+                }
+            }
+        }
+        Settings::deserialize(&good).unwrap_or_default()
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -197,6 +290,7 @@ impl Settings {
         let num = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
         self.size = num(self.size, 0.4, 2.2, 1.0);
         self.opacity = num(self.opacity, 0.1, 1.0, 1.0);
+        self.shake = num(self.shake, 0.0, 1.0, 0.5);
         self.shadow = num(self.shadow, 0.0, 1.0, 0.35);
         self.glow = num(self.glow, 0.0, 1.0, 0.0);
         self.position = (num(self.position.0, 0.05, 0.95, 0.5), num(self.position.1, 0.05, 0.95, 0.5));
@@ -205,6 +299,10 @@ impl Settings {
         l.glow = num(l.glow, 0.0, 1.0, 0.5);
         l.brightness = num(l.brightness, 0.05, 1.0, 1.0);
         l.speed = num(l.speed, 0.0, 1.0, 0.5);
+        let g = &mut self.stage;
+        g.blur = num(g.blur, 0.0, 1.0, 0.6);
+        g.opacity = num(g.opacity, 0.0, 1.0, 0.85);
+        g.darkness = num(g.darkness, 0.0, 1.0, 0.5);
         if !self.offset.is_finite() {
             self.offset = 0.0;
         }
@@ -236,5 +334,30 @@ mod tests {
         assert_eq!(Settings::load(&path), Settings::default());
         assert!(dir.join("settings.damaged.json").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn one_bad_value_costs_only_itself() {
+        let read = |s: &str| Settings::mend(serde_json::from_str(s).unwrap()).sane();
+        let s = read(
+            r#"{"style":"wall","size":"huge","fps":-3,"new thing":[1],
+                "light":{"motion":"Swirl","speed":0.9,"avoid_taskbar":true},
+                "stage":{"backdrop":"Hologram","clock":false},"hotkeys":7}"#,
+        );
+        assert_eq!((s.style.as_str(), s.size, s.fps), ("wall", 1.0, 0));
+        assert_eq!((s.light.motion, s.light.speed, s.light.taskbar), (LightMotion::MusicSync, 0.9, Taskbar::Beside));
+        assert_eq!((s.stage.backdrop, s.stage.clock), (Stage::default().backdrop, false));
+        assert_eq!(s.hotkeys, Settings::default().hotkeys);
+    }
+
+    #[test]
+    fn a_stage_from_0_1_gets_the_new_background() {
+        let stage = |s: &str| Settings::mend(serde_json::from_str(s).unwrap()).stage;
+        let old = stage(r#"{"stage":{"clock":false,"backdrop":"Black","lock_on_exit":true}}"#);
+        assert_eq!(old, Stage { clock: false, lock_on_exit: true, ..Stage::default() });
+        assert_eq!(old.backdrop, Backdrop::Art);
+        assert_eq!(stage(r#"{"stage":{"backdrop":"Cover"}}"#).backdrop, Backdrop::Cover);
+        // Chosen since: it stays.
+        assert_eq!(stage(r#"{"stage":{"backdrop":"Black","face":"Classic"}}"#).backdrop, Backdrop::Black);
     }
 }

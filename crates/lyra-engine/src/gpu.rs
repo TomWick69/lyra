@@ -1,13 +1,16 @@
 //! Puts quads on a texture.
 
-use crate::canvas::Quad;
+use crate::canvas::{Quad, BACKDROP};
+use crate::frame::Behind;
 use crate::text::{Text, ATLAS};
-use std::collections::HashMap;
+use lyra_core::quick::QuickMap;
 use wgpu::util::DeviceExt;
 
 /// Side of the cover texture.
 pub const COVER: u32 = 640;
 const SOFT: u32 = 24;
+/// Fine enough that a dark, blurred picture has no steps in it.
+const HAZE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 pub struct Gpu {
     pub device: wgpu::Device,
@@ -19,7 +22,26 @@ pub struct Gpu {
     shared: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     atlas: wgpu::Texture,
-    pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    cover: Cover,
+    /// The one before it, and how far the change from it has come, 0 to 1.
+    before: Cover,
+    pub fade: f32,
+    /// A picture of the listener's own.
+    picture: wgpu::TextureView,
+    /// What is behind the stage, and the cover before it, with the blur worked out.
+    haze: [wgpu::TextureView; 2],
+    /// Which picture that is, how blurred it is, and the change of pictures it was made after.
+    hazy: Option<(u32, u32, u32)>,
+    changes: u32,
+    hazer: wgpu::RenderPipeline,
+    pipelines: QuickMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+}
+
+/// The album cover, sharp and blurred.
+#[derive(Clone)]
+struct Cover {
+    sharp: wgpu::TextureView,
+    soft: wgpu::TextureView,
 }
 
 /// Buffers for one thing drawn each frame: a window, or a preview.
@@ -71,6 +93,11 @@ impl Gpu {
                 },
                 texture(2),
                 texture(3),
+                texture(4),
+                texture(5),
+                texture(6),
+                texture(7),
+                texture(8),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -84,29 +111,156 @@ impl Gpu {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let atlas = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("atlas"),
-            size: wgpu::Extent3d { width: ATLAS, height: ATLAS, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
+        let atlas = make_atlas(&device, ATLAS);
+        let cover = make_cover(&device, &queue, &[90u8, 90, 90, 255].repeat(4), 2);
+        let (before, picture) = (cover.clone(), cover.sharp.clone());
+        let haze = [cover.sharp.clone(), cover.sharp.clone()];
+        let views = [&cover.sharp, &cover.soft, &before.sharp, &before.soft, &picture, &haze[0], &haze[1]];
+        let shared = shared_group(&device, &shared_layout, &sampler, &atlas, views);
+        let hazer = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("haze"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_haze"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_haze"),
+                compilation_options: Default::default(),
+                targets: &[Some(HAZE.into())],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
         });
-        let grey = [90u8, 90, 90, 255].repeat(4);
-        let shared = shared_group(&device, &queue, &shared_layout, &sampler, &atlas, &grey, 2);
-        Gpu { device, queue, shader, layout, frame_layout, shared_layout, shared, sampler, atlas, pipelines: HashMap::new() }
+        Gpu {
+            device,
+            queue,
+            shader,
+            layout,
+            frame_layout,
+            shared_layout,
+            shared,
+            sampler,
+            atlas,
+            cover,
+            before,
+            fade: 1.0,
+            picture,
+            haze,
+            hazy: None,
+            changes: 0,
+            hazer,
+            pipelines: QuickMap::default(),
+        }
     }
 
-    /// `pixels`: RGBA, `side` pixels square.
+    /// `pixels`: RGBA, `side` pixels square. The cover until now is kept, for `fade`.
     pub fn set_cover(&mut self, pixels: &[u8], side: u32) {
-        self.shared =
-            shared_group(&self.device, &self.queue, &self.shared_layout, &self.sampler, &self.atlas, pixels, side);
+        let new = make_cover(&self.device, &self.queue, pixels, side);
+        self.before = std::mem::replace(&mut self.cover, new);
+        self.changes += 1;
+        self.share();
+    }
+
+    /// Any picture, for the stage.
+    pub fn set_picture(&mut self, p: &Picture) {
+        self.picture = make_picture(&self.device, &self.queue, &p.pixels, p.width, p.height);
+        self.changes += 1;
+        self.share();
+    }
+
+    fn share(&mut self) {
+        let (now, old) = (&self.cover, &self.before);
+        let views = [&now.sharp, &now.soft, &old.sharp, &old.soft, &self.picture, &self.haze[0], &self.haze[1]];
+        self.shared = shared_group(&self.device, &self.shared_layout, &self.sampler, &self.atlas, views);
+    }
+
+    /// Works out the blur of what is behind the stage, unless it is done: once for all frames,
+    /// instead of for every pixel in each.
+    fn blur(&mut self, kind: u32, blur: f32) {
+        let want = Some((kind, blur.to_bits(), self.changes));
+        if self.hazy != want {
+            self.hazy = want;
+            self.haze = if kind == Behind::Picture as u32 {
+                let one = self.blurred(&self.picture, blur);
+                [one.clone(), one]
+            } else {
+                [&self.cover, &self.before].map(|c| self.blurred(&c.sharp, blur))
+            };
+            self.share();
+        }
+    }
+
+    fn blurred(&self, picture: &wgpu::TextureView, blur: f32) -> wgpu::TextureView {
+        let from = picture.texture();
+        let (w, h) = (from.width() as f32, from.height() as f32);
+        let k = (COVER as f32 / w.max(h)).min(1.0);
+        let size = wgpu::Extent3d { width: (w * k).ceil() as u32, height: (h * k).ceil() as u32, depth_or_array_layers: 1 };
+        let view = self
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("haze"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HAZE,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let (buf, frame) = self.uniform();
+        self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(&[size.width as f32, size.height as f32, blur, 0.0]));
+        // Only the one it is made from is looked at; the others have to be something.
+        let shared = shared_group(&self.device, &self.shared_layout, &self.sampler, &self.atlas, [picture; 7]);
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.hazer);
+            pass.set_bind_group(0, &frame, &[]);
+            pass.set_bind_group(1, &shared, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([enc.finish()]);
+        view
+    }
+
+    fn uniform(&self) -> (wgpu::Buffer, wgpu::BindGroup) {
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.frame_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
+        });
+        (buf, group)
     }
 
     /// Sends new letters to the GPU. Call before drawing.
-    pub fn upload(&self, text: &mut Text) {
+    pub fn upload(&mut self, text: &mut Text) {
+        if self.atlas.width() != text.side {
+            self.atlas = make_atlas(&self.device, text.side);
+            self.share();
+        }
         for u in text.uploads.drain(..) {
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -165,22 +319,13 @@ impl Gpu {
         self.pipelines.insert(format, p);
     }
 
-    pub fn prepare(&self, slot: &mut Slot, size: (f32, f32), time: f32, quads: &[Quad]) {
-        let globals = [size.0, size.1, time, ATLAS as f32];
-        let (buf, _) = slot.uniform.get_or_insert_with(|| {
-            let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: 16,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.frame_layout,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
-            });
-            (buf, group)
-        });
+    pub fn prepare(&mut self, slot: &mut Slot, size: (f32, f32), quads: &[Quad]) {
+        // What fills the screen comes first, if there is anything.
+        if let Some(q) = quads.iter().take(3).find(|q| q.kind == BACKDROP && q.a[2] > 0.5 && q.a[1] > 0.2) {
+            self.blur(q.a[2] as u32, q.a[1]);
+        }
+        let globals = [size.0, size.1, self.fade, self.atlas.width() as f32];
+        let (buf, _) = slot.uniform.get_or_insert_with(|| self.uniform());
         self.queue.write_buffer(buf, 0, bytemuck::cast_slice(&globals));
         slot.count = quads.len() as u32;
         if quads.is_empty() {
@@ -235,74 +380,88 @@ impl Gpu {
     }
 }
 
-fn shared_group(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    layout: &wgpu::BindGroupLayout,
-    sampler: &wgpu::Sampler,
-    atlas: &wgpu::Texture,
-    pixels: &[u8],
-    side: u32,
-) -> wgpu::BindGroup {
-    // Mips are made here: the cover is drawn anywhere from 40 to 2000 pixels wide.
-    let mut data = pixels[..(side * side * 4) as usize].to_vec();
-    let mut level = data.clone();
-    let (mut s, mut levels) = (side, 1);
-    let mut soft = None;
-    while s > 1 {
-        if soft.is_none() && s <= SOFT * 2 {
-            soft = Some((blur(&level, s as usize), s));
-        }
-        level = halve(&level, s as usize);
-        s /= 2;
-        data.extend(&level);
-        levels += 1;
-    }
-    let (soft, soft_side) = soft.unwrap_or((level, s));
-    let make = |data: &[u8], side: u32, levels: u32| {
-        device
-            .create_texture_with_data(
-                queue,
-                &wgpu::TextureDescriptor {
-                    label: Some("cover"),
-                    size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
-                    mip_level_count: levels,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                },
-                wgpu::util::TextureDataOrder::MipMajor,
-                data,
-            )
-            .create_view(&Default::default())
-    };
-    let sharp = make(&data, side, levels);
-    let soft = make(&soft, soft_side, 1);
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&atlas.create_view(&Default::default())),
-            },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&sharp) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&soft) },
-        ],
+fn make_atlas(device: &wgpu::Device, side: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("atlas"),
+        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
     })
 }
 
-fn halve(px: &[u8], side: usize) -> Vec<u8> {
-    let n = side / 2;
-    let mut out = Vec::with_capacity(n * n * 4);
-    for y in 0..n {
-        for x in 0..n {
-            for c in 0..4 {
-                let at = |dx: usize, dy: usize| px[((y * 2 + dy) * side + x * 2 + dx) * 4 + c] as u32;
-                out.push(((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8);
+fn make_cover(device: &wgpu::Device, queue: &wgpu::Queue, pixels: &[u8], side: u32) -> Cover {
+    let mut small = (pixels[..(side * side * 4) as usize].to_vec(), side);
+    while small.1 > SOFT * 2 {
+        small = (halve(&small.0, small.1 as usize, small.1 as usize), small.1 / 2);
+    }
+    let soft = blur(&small.0, small.1 as usize);
+    Cover {
+        sharp: make_picture(device, queue, pixels, side, side),
+        soft: make_texture(device, queue, &soft, small.1, small.1, 1),
+    }
+}
+
+/// With every smaller size of it, as pictures are drawn anywhere from 40 pixels wide to 2000.
+fn make_picture(device: &wgpu::Device, queue: &wgpu::Queue, pixels: &[u8], width: u32, height: u32) -> wgpu::TextureView {
+    let mut data = pixels[..(width * height * 4) as usize].to_vec();
+    let (mut w, mut h, mut start, mut levels) = (width as usize, height as usize, 0, 1);
+    while w.max(h) > 1 {
+        let next = halve(&data[start..], w, h);
+        start = data.len();
+        data.extend(next);
+        (w, h) = ((w / 2).max(1), (h / 2).max(1));
+        levels += 1;
+    }
+    make_texture(device, queue, &data, width, height, levels)
+}
+
+fn make_texture(device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8], width: u32, height: u32, levels: u32) -> wgpu::TextureView {
+    let shape = wgpu::TextureDescriptor {
+        label: Some("picture"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    };
+    device.create_texture_with_data(queue, &shape, wgpu::util::TextureDataOrder::MipMajor, data).create_view(&Default::default())
+}
+
+/// The pictures come in the order the shader has them, from binding 2.
+fn shared_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    atlas: &wgpu::Texture,
+    pictures: [&wgpu::TextureView; 7],
+) -> wgpu::BindGroup {
+    let atlas = atlas.create_view(&Default::default());
+    let mut entries = vec![
+        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&atlas) },
+        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+    ];
+    for (view, binding) in pictures.into_iter().zip(2..) {
+        entries.push(wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) });
+    }
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
+}
+
+/// Half as wide and half as high, but never less than a pixel.
+fn halve(px: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+    let (dx, dy) = (4 * (w > 1) as usize, w * 4 * (h > 1) as usize);
+    let mut out = Vec::with_capacity(nw * nh * 4);
+    for y in 0..nh {
+        for x in 0..nw {
+            let i = (y * 2 * w + x * 2) * 4;
+            for c in i..i + 4 {
+                out.push(((px[c] as u32 + px[c + dx] as u32 + px[c + dy] as u32 + px[c + dx + dy] as u32 + 2) / 4) as u8);
             }
         }
     }
@@ -367,6 +526,24 @@ fn branded(img: &image::RgbaImage) -> Option<(u32, u32, u32)> {
     (margins && art).then_some((34, 1, 233))
 }
 
+/// A picture as RGBA.
+pub struct Picture {
+    pub pixels: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Picture {
+    /// Decodes a picture, and makes it no larger than a screen needs.
+    pub fn read(bytes: &[u8]) -> Option<Picture> {
+        let img = image::load_from_memory(bytes).ok()?;
+        let img = if img.width().max(img.height()) > 2048 { img.resize(2048, 2048, image::imageops::FilterType::Triangle) } else { img };
+        let img = img.to_rgba8();
+        let (width, height) = img.dimensions();
+        (width > 0 && height > 0).then(|| Picture { pixels: img.into_raw(), width, height })
+    }
+}
+
 /// Any picture as RGBA, with its width and height.
 pub fn decode(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
@@ -383,6 +560,15 @@ mod tests {
         let mut out = std::io::Cursor::new(Vec::new());
         img.write_to(&mut out, image::ImageFormat::Png).unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn halving_any_shape() {
+        let flat = |w: usize, h: usize| vec![7u8; w * h * 4];
+        for (w, h, n) in [(4, 4, 4), (5, 3, 2), (1, 6, 3), (9, 1, 4), (1, 1, 1)] {
+            assert_eq!(halve(&flat(w, h), w, h), vec![7u8; n * 4], "{w} by {h}");
+        }
+        assert_eq!(halve(&[0, 0, 0, 0, 200, 100, 60, 255], 2, 1), [100, 50, 30, 128]);
     }
 
     #[test]

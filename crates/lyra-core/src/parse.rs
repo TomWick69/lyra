@@ -3,6 +3,34 @@
 use crate::model::{Line, Lyrics, Sync, Word};
 use crate::timing;
 
+/// Text from a file in any of the ways Windows programs save one.
+pub fn decode(bytes: &[u8]) -> String {
+    let wide = |b: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = b.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => wide(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => wide(rest, u16::from_be_bytes),
+        // Without a mark: lyrics start with a sign from ASCII, which leaves half of it empty.
+        [a, 0, ..] if *a != 0 => wide(bytes, u16::from_le_bytes),
+        [0, a, ..] if *a != 0 => wide(bytes, u16::from_be_bytes),
+        _ => match std::str::from_utf8(bytes) {
+            Ok(s) => s.trim_start_matches('\u{feff}').to_string(),
+            // An old file in the western European code page.
+            Err(_) => bytes.iter().map(|b| western(*b)).collect(),
+        },
+    }
+}
+
+fn western(b: u8) -> char {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘',
+        '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    ];
+    if (0x80..0xa0).contains(&b) { HIGH[b as usize - 0x80] } else { b as char }
+}
+
 /// Reads any supported format, judged by its content.
 pub fn parse_any(text: &str, source: &str) -> Option<Lyrics> {
     let text = text.trim_start_matches('\u{feff}').trim();
@@ -333,6 +361,24 @@ fn is_credit(text: &str, start: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_from_any_editor() {
+        let want = "[00:01.00]déjà vu — “señor”";
+        let wide = |f: fn(u16) -> [u8; 2]| want.encode_utf16().flat_map(f).collect::<Vec<u8>>();
+        for bytes in [
+            want.as_bytes().to_vec(),
+            [&[0xef, 0xbb, 0xbf], want.as_bytes()].concat(),
+            wide(u16::to_le_bytes),
+            wide(u16::to_be_bytes),
+            [vec![0xff, 0xfe], wide(u16::to_le_bytes)].concat(),
+            [vec![0xfe, 0xff], wide(u16::to_be_bytes)].concat(),
+            b"[00:01.00]d\xe9j\xe0 vu \x97 \x93se\xf1or\x94".to_vec(),
+        ] {
+            assert_eq!(decode(&bytes), want);
+        }
+        assert_eq!(decode(b""), "");
+    }
 
     #[test]
     fn lrc_reads_stamps_offset_repeats_and_translation() {

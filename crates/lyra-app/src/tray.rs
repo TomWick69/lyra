@@ -15,6 +15,8 @@ pub enum Act {
     Earlier,
     Style(usize),
     Demo,
+    /// Asks for a picture to put behind the stage.
+    Picture,
     Show,
     Quit,
 }

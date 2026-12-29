@@ -8,6 +8,7 @@ pub mod model;
 pub mod palette;
 pub mod parse;
 pub mod prepare;
+pub mod quick;
 pub mod settings;
 pub mod timing;
 

@@ -15,9 +15,10 @@ use crate::system;
 use crate::tray::{spell, Act};
 use egui::{pos2, vec2, Color32, FontData, FontDefinitions, FontFamily, FontId, Rect, Sense, Ui as Eui};
 use kit::*;
-use lyra_core::{Song, Theme};
+use lyra_core::settings::{Backdrop, Taskbar};
+use lyra_core::{Rgb, Song, Theme};
 use lyra_engine::canvas::Canvas;
-use lyra_engine::frame::Moment;
+use lyra_engine::frame::{Moment, Scenery};
 use lyra_engine::light::Runner;
 use lyra_engine::{Director, Look, Quad, Text};
 use std::collections::HashMap;
@@ -190,9 +191,15 @@ impl Ui {
     pub fn visible(&self) -> bool {
         self.visible
     }
+    pub fn page(&self) -> Page {
+        self.memory.page
+    }
     /// In use: the overlay goes under it, so the lyrics do not cover the controls.
     pub fn in_front(&self) -> Option<&Window> {
         (self.visible && self.focused).then_some(&*self.window)
+    }
+    pub fn handle(&self) -> &Window {
+        &self.window
     }
     pub fn recording(&self) -> bool {
         self.visible && self.memory.recording.is_some()
@@ -225,7 +232,7 @@ impl Ui {
         match e {
             WindowEvent::Focused(on) => self.focused = *on,
             WindowEvent::Resized(s) => self.target.resize(s.width, s.height),
-            WindowEvent::DroppedFile(_) => self.memory.page = Page::Now,
+            WindowEvent::DroppedFile(p) => self.memory.page = if crate::model::is_picture(p) { Page::Stage } else { Page::Now },
             _ => {}
         }
         if self.state.on_window_event(&self.window, e).repaint {
@@ -494,7 +501,6 @@ struct Scene {
     engine: Arc<Mutex<Engine>>,
     slot: usize,
     size: (f32, f32),
-    time: f32,
     quads: Vec<Quad>,
     format: wgpu::TextureFormat,
 }
@@ -513,7 +519,7 @@ impl egui_wgpu::CallbackTrait for Scene {
             e.slots.push(Default::default());
         }
         e.gpu.pipeline(self.format);
-        e.gpu.prepare(&mut e.slots[self.slot], self.size, self.time, &self.quads);
+        e.gpu.prepare(&mut e.slots[self.slot], self.size, &self.quads);
         Vec::new()
     }
 
@@ -535,10 +541,14 @@ pub struct Preview {
     pub look: Look,
     pub words: bool,
     pub light: bool,
-    pub clock: bool,
-    /// How bright the cover's colours are behind it; 0 is black.
-    pub backdrop: f32,
-    pub radius: f32,
+    pub behind: Backing,
+}
+
+pub enum Backing {
+    /// A desktop in the cover's colours, this bright, with a taskbar when there is light to see by it.
+    Desktop(f32),
+    /// The stage, the way it is set.
+    Stage,
 }
 
 impl Cx<'_> {
@@ -569,7 +579,6 @@ impl Cx<'_> {
             engine: self.engine.clone(),
             slot: self.slots,
             size: (size.x, size.y),
-            time: (self.wall % 3600.0) as f32,
             quads,
             format: self.format,
         };
@@ -584,62 +593,110 @@ impl Cx<'_> {
     }
 
     /// A live, small version of what the screen will look like.
-    pub fn preview(&mut self, ui: &Eui, rect: Rect, v: Preview) {
-        let song = self.demo.clone();
-        let (t, wall, runner) = (self.demo_time(), self.wall, self.runner);
-        let light = self.model.settings.light.clone();
-        let stage = self.model.settings.stage.clone();
-        let beat = crate::app::demo_beat(t);
-        let clock = system::clock();
+    pub fn preview(&mut self, ui: &Eui, rect: Rect, radius: f32, v: Preview) {
+        let m = &*self.model;
+        let staged = matches!(v.behind, Backing::Stage);
+        // The stage is shown with the song that is on, everything else with the demo.
+        let real = staged && !m.demo && m.is_playing() && !m.song.words.is_empty();
+        let (song, t) = if real { (m.song.clone(), m.lyric_time(self.now) + 0.016) } else { (self.demo.clone(), self.demo_time()) };
+        let wall = self.wall;
+        let settings = m.settings.clone();
+        let light = &settings.light;
+        let beat = if real { m.beat.level() } else { crate::app::demo_beat(t) };
+        let time = system::now();
         // Without music the real light stands still, so the preview runs its own.
-        let mut run = runner;
-        if v.light && !self.model.is_playing() {
+        let mut run = self.runner;
+        if v.light && !m.is_playing() {
             let turns = (light.speed * 2.0).powi(2).clamp(0.05, 4.0) / 2.2;
             run.phase = (wall as f32 * turns).fract();
             run.time = (wall % 3600.0) as f32;
             run.level = if light.motion == lyra_core::settings::LightMotion::MusicSync { beat } else { 0.0 };
         }
+        let demo = lyra_core::demo::track();
+        let (track, done) = if real { (m.track.clone(), m.position(self.now) / m.duration().max(1.0)) } else { (demo, t / lyra_core::demo::LENGTH) };
+        let age = if real { 60.0 } else { (t - 2.5) as f32 };
+        let playing = lyra_engine::stage::Playing {
+            here: 1.0,
+            title: &track.title,
+            artist: &track.artist,
+            before: ("", ""),
+            age,
+            cover: (!real || m.cover.is_some()) as u8 as f32,
+            progress: Some(done as f32),
+            paused: 0.0,
+        };
+        let art = if settings.stage.backdrop == Backdrop::Picture { m.has_picture as u8 as f32 } else { 1.0 };
         let hover = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p));
         let ppp = ui.ctx().pixels_per_point();
-        let settings = self.model.settings.clone();
         self.scene(ui, rect, |text, size| {
-            let scene = crate::stage::Scene {
-                size: (size.x, size.y),
-                alpha: 1.0,
-                settings: &settings,
-                theme: v.look.theme,
-                clock: &clock,
-                hint: "",
-                age: 9.0,
-                has_cover: true,
-            };
-            let mut quads = if v.clock && stage.clock {
-                crate::stage::behind(text, &scene)
-            } else {
-                let mut c = Canvas::new(text, size);
-                lyra_engine::frame::backdrop(&mut c, v.backdrop);
-                c.finish().quads
+            let mut quads = match v.behind {
+                Backing::Stage => lyra_engine::stage::behind(text, &lyra_engine::stage::Scene {
+                    size: size.into(),
+                    alpha: 1.0,
+                    settings: &settings,
+                    theme: v.look.theme,
+                    time,
+                    wall,
+                    age,
+                    art,
+                    song: Some(playing),
+                    hint: "",
+                }),
+                Backing::Desktop(level) => {
+                    let mut c = Canvas::new(text, size);
+                    Scenery::colours(level, wall).draw(&mut c);
+                    c.finish().quads
+                }
             };
             if v.words {
                 let moment = Moment {
                     t,
                     wall,
-                    size: (size.x, size.y),
+                    size: size.into(),
                     beat,
-                    pointer: hover.map(|p| ((p.x - rect.left()) * ppp, (p.y - rect.top()) * ppp)),
-                    clock: clock.0.clone(),
+                    pointer: hover.filter(|_| !staged).map(|p| ((p.x - rect.left()) * ppp, (p.y - rect.top()) * ppp)),
+                    clock: time.short(),
+                    floor: 0.0,
                 };
                 quads.extend(Director::draw(text, &song, &v.look, &moment, 1.0));
             }
             if v.light {
+                let bar = if staged { None } else { Some(light.taskbar) };
                 let mut c = Canvas::new(text, size);
-                lyra_engine::light::draw(&mut c, &light, &v.look.theme, &run, 0.0, 1.0);
+                if bar == Some(Taskbar::Over) {
+                    taskbar(&mut c);
+                }
+                let free = size - glam::vec2(0.0, if bar == Some(Taskbar::Beside) { taskbar_height(size) } else { 0.0 });
+                lyra_engine::light::draw(&mut c, light, &v.look.theme, &run, [glam::Vec2::ZERO, free], 1.0);
+                if matches!(bar, Some(Taskbar::Behind | Taskbar::Beside)) {
+                    taskbar(&mut c);
+                }
                 quads.extend(c.finish().quads);
             }
             quads
         });
-        round_corners(ui, rect, v.radius, BG);
+        round_corners(ui, rect, radius, BG);
         ui.ctx().request_repaint();
+    }
+}
+
+/// A little larger than life, or nobody would know it.
+fn taskbar_height(size: glam::Vec2) -> f32 {
+    size.y * 0.062
+}
+
+/// Something that is clearly a taskbar.
+fn taskbar(c: &mut Canvas) {
+    use lyra_engine::canvas::RectLook;
+    let (size, h) = (c.size, taskbar_height(c.size));
+    let mid = glam::vec2(size.x * 0.5, size.y - h * 0.5);
+    // Not quite solid: Windows lets a little of what is behind shine through.
+    c.rect(mid, glam::vec2(size.x * 0.5 + 2.0, h * 0.5), RectLook::fill(Rgb(0.13, 0.12, 0.13).a(0.9)));
+    let icon = h * 0.26;
+    for i in -3..=3 {
+        let grey = if i == -3 { 0.62 } else { 0.36 };
+        let at = mid + glam::vec2(i as f32 * icon * 3.3, 0.0);
+        c.rect(at, glam::Vec2::splat(icon), RectLook::fill(Rgb(grey, grey, grey).a(1.0)).radius(icon * 0.4));
     }
 }
 

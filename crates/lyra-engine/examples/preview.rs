@@ -1,7 +1,11 @@
 //! Renders frames without a window:
 //!   preview <style|all> <out dir> <from> <to> <fps> [WxH] [lyrics file] [flags]
-//! flags: light, shutter (average 5 frames, as a phone camera would), bg=RRGGBB, title=..., font=..., backdrop
+//! flags: light, shutter (average 5 frames, as a phone camera would), bg=RRGGBB, title=..., font=...,
+//! cover=FILE, picture=FILE, dim=0..1 (the cover's colours behind),
+//! stage=classic|stacked|flip|dial|words|small|none, with backdrop=black|art|cover|picture, blur=0..1,
+//! opacity=0..1, dark=0..1, time=H:M:S, 24h, paused=0..1
 
+use lyra_core::settings::{Backdrop, ClockFace, Stage};
 use lyra_core::{demo, parse, Rgb, Settings, Song, Theme, Track};
 use lyra_engine::light::{self, Runner};
 use lyra_engine::*;
@@ -33,7 +37,52 @@ fn main() {
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("a GPU or llvmpipe");
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let mut gpu = Gpu::new(device, queue);
-    gpu.set_cover(&demo::cover(gpu::COVER as usize), gpu::COVER);
+    let file = |k: &str| opt(k).map(|f| std::fs::read(f).unwrap());
+    let cover = file("cover").map_or(demo::cover(gpu::COVER as usize), |b| gpu::decode_cover(&b).unwrap());
+    if opt("cover").is_some() {
+        theme = Theme::from_cover(&cover);
+    }
+    gpu.set_cover(&cover, gpu::COVER);
+    if let Some(p) = file("picture").and_then(|b| gpu::Picture::read(&b)) {
+        gpu.set_picture(&p);
+    }
+    let share = |k: &str, d: f32| opt(k).map_or(d, |v| v.parse().unwrap());
+    let day = Stage::default();
+    let on_stage = opt("stage").map(|face| Stage {
+        clock: face != "none",
+        face: match face {
+            "stacked" => ClockFace::Stacked,
+            "flip" => ClockFace::Flip,
+            "dial" => ClockFace::Dial,
+            "words" => ClockFace::Words,
+            "small" => ClockFace::Small,
+            _ => ClockFace::Classic,
+        },
+        backdrop: match opt("backdrop") {
+            Some("black") => Backdrop::Black,
+            Some("cover") => Backdrop::Cover,
+            Some("picture") => Backdrop::Picture,
+            _ => Backdrop::Art,
+        },
+        blur: share("blur", day.blur),
+        opacity: share("opacity", day.opacity),
+        darkness: share("dark", day.darkness),
+        ..day.clone()
+    });
+    let time: Vec<f64> = opt("time").unwrap_or("13:32:20").split(':').map(|n| n.parse().unwrap()).collect();
+    let clock = |t: f64| {
+        let all = time[0] * 3600.0 + time[1] * 60.0 + time[2] + t - from;
+        stage::Time {
+            hour: (all / 3600.0) as u32 % 24,
+            minute: (all / 60.0) as u32 % 60,
+            second: (all % 60.0) as f32,
+            day: 22,
+            month: 12,
+            weekday: 2,
+            twelve: !flag("24h"),
+            month_first: !flag("24h"),
+        }
+    };
     let mut text = Text::new();
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -53,7 +102,11 @@ fn main() {
 
     let which: Vec<usize> = if style == "all" { (0..STYLES.len()).collect() } else { vec![styles::index(style)] };
     for s in which {
-        let settings = Settings { font: opt("font").unwrap_or("sans").into(), ..Default::default() };
+        let mut settings = Settings { font: opt("font").unwrap_or("sans").into(), style: STYLES[s].id.into(), ..Default::default() };
+        if let Some(stage) = &on_stage {
+            settings.stage = stage.clone();
+            settings.position = stage::place(&settings);
+        }
         let mut look = Look::new(&settings, theme);
         look.style = s;
         look.shadow = if opt("bg").is_some() { 0.35 } else { 0.0 };
@@ -70,23 +123,49 @@ fn main() {
             let mut sum = vec![0u32; (w * h * 4) as usize];
             for k in 0..sub {
                 let t = from + (i as f64 + k as f64 / open) / fps;
-                let m = frame::Moment { t, wall: t, size: (w as f32, h as f32), clock: "1:32".into(), ..Default::default() };
+                let m = frame::Moment { t, wall: t, size: (w as f32, h as f32), clock: clock(t).short(), ..Default::default() };
                 let mut quads = Vec::new();
-                if flag("backdrop") {
+                if let Some(dim) = opt("dim") {
                     let mut c = Canvas::new(&mut text, glam::vec2(w as f32, h as f32));
-                    frame::backdrop(&mut c, 0.55);
+                    frame::Scenery::colours(dim.parse().unwrap(), t).draw(&mut c);
                     quads.extend(c.finish().quads);
+                }
+                if on_stage.is_some() {
+                    let playing = stage::Playing {
+                        here: 1.0,
+                        title: &track.title,
+                        artist: &track.artist,
+                        before: ("The Song Before", "Someone Else"),
+                        age: t as f32,
+                        cover: 1.0 - share("bare", 0.0),
+                        progress: Some((t / demo::LENGTH) as f32),
+                        paused: share("paused", 0.0),
+                    };
+                    let scene = stage::Scene {
+                        size: (w as f32, h as f32),
+                        alpha: 1.0,
+                        settings: &settings,
+                        theme,
+                        time: clock(t),
+                        wall: t,
+                        age: t as f32,
+                        art: 1.0,
+                        song: Some(playing),
+                        hint: "",
+                    };
+                    quads.extend(stage::behind(&mut text, &scene));
                 }
                 quads.extend(Director::draw(&mut text, &song, &look, &m, 1.0));
                 if flag("light") {
                     run.step((1.0 / fps / open) as f32, &lsettings, 0.0);
                     let mut c = Canvas::new(&mut text, glam::vec2(w as f32, h as f32));
-                    light::draw(&mut c, &lsettings, &theme, &run, 0.0, 1.0);
+                    let all = [glam::Vec2::ZERO, c.size];
+                    light::draw(&mut c, &lsettings, &theme, &run, all, 1.0);
                     quads.extend(c.finish().quads);
                 }
                 most = most.max(quads.len());
                 gpu.upload(&mut text);
-                gpu.prepare(&mut slot, (w as f32, h as f32), t as f32, &quads);
+                gpu.prepare(&mut slot, (w as f32, h as f32), &quads);
                 gpu.render(&view, format, &slot, clear);
                 for (s, v) in sum.iter_mut().zip(read(&gpu, &target, w, h)) {
                     *s += v as u32;

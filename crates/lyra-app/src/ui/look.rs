@@ -10,7 +10,7 @@ pub fn pinned(ui: &mut Eui, cx: &mut Cx, title: &str, about: &str, v: Preview, a
     let w = (h * 16.0 / 9.0).min(r.width() - 64.0);
     let text = Rect::from_min_max(pos2(r.left() + 32.0, r.top() + 30.0), pos2(r.right() - w - 56.0, r.top() + 24.0 + h));
     let screen = Rect::from_min_size(pos2(r.right() - w - 32.0, r.top() + 24.0), vec2(w, h));
-    cx.preview(ui, screen, v);
+    cx.preview(ui, screen, 14.0, v);
     ui.painter().rect_stroke(screen, 14.0, egui::Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.1)), egui::StrokeKind::Outside);
     let g = ui.painter().layout(title.into(), bold(24.0), TEXT, text.width());
     ui.painter().galley(text.min, g, TEXT);
@@ -28,7 +28,7 @@ pub fn pinned(ui: &mut Eui, cx: &mut Cx, title: &str, about: &str, v: Preview, a
 }
 
 pub fn page(ui: &mut Eui, cx: &mut Cx) {
-    let v = Preview { look: cx.look(), words: true, light: false, clock: false, backdrop: 0.24, radius: 14.0 };
+    let v = Preview { look: cx.look(), words: true, light: false, behind: Backing::Desktop(0.24) };
     pinned(ui, cx, "Look", "How the words look over your desktop. Changes show here at once.", v, |ui, cx| {
         let skin = cx.skin;
         let mut s = cx.model.settings.clone();
@@ -57,6 +57,7 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
         group(ui, "Details", |ui| {
             switch_row(ui, cx, "Icons", "Small pictures beside the words that have one.", &mut s.icons);
             switch_row(ui, cx, "Motion blur", "Fast letters smear a little, as on film.", &mut s.motion_blur);
+            slide_row(ui, "Camera shake", "An unsteady hand, in the styles where the camera moves.", &mut s.shake, 0.0..=1.0, percent);
             slide_row(ui, "Shadow", "Keeps words readable over bright windows.", &mut s.shadow, 0.0..=1.0, percent);
             slide_row(ui, "Glow", "", &mut s.glow, 0.0..=1.0, percent);
             slide_row(ui, "Opacity", "", &mut s.opacity, 0.1..=1.0, percent);

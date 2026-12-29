@@ -1,13 +1,15 @@
 //! Listens to what the computer is playing, to move the light with the beat.
 //! Nothing is recorded: each block of sound becomes one number and is dropped.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone, Default)]
 pub struct Beat {
     level: Arc<AtomicU32>,
-    on: Arc<AtomicBool>,
+    /// Goes up each time listening starts or stops, and is odd while it goes on. A listener
+    /// goes on for as long as the number is still its own.
+    turn: Arc<AtomicU32>,
 }
 
 impl Beat {
@@ -16,22 +18,32 @@ impl Beat {
         f32::from_bits(self.level.load(Ordering::Relaxed))
     }
 
+    /// Call as often as you like; only a change does anything.
     pub fn listen(&self, on: bool) {
-        if self.on.swap(on, Ordering::Relaxed) == on || !on {
+        let turn = self.turn.load(Ordering::Relaxed);
+        if (turn % 2 == 1) == on {
             return;
         }
+        self.turn.store(turn.wrapping_add(1), Ordering::Relaxed);
         #[cfg(windows)]
-        {
+        if on {
             let me = self.clone();
-            let _ = std::thread::Builder::new().name("beat".into()).spawn(move || me.run());
+            let _ = std::thread::Builder::new().name("beat".into()).spawn(move || me.run(turn.wrapping_add(1)));
         }
     }
 
+    /// Whether the listener that started on this turn is still wanted.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn wanted(&self, turn: u32) -> bool {
+        self.turn.load(Ordering::Relaxed) == turn
+    }
+
     #[cfg(windows)]
-    fn run(&self) {
+    fn run(&self, turn: u32) {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+        use std::sync::atomic::AtomicBool;
         use std::time::Duration;
-        while self.on.load(Ordering::Relaxed) {
+        while self.wanted(turn) {
             let broken = Arc::new(AtomicBool::new(false));
             let host = cpal::default_host();
             let name = |d: &cpal::Device| d.id().map(|i| i.to_string()).unwrap_or_default();
@@ -58,7 +70,7 @@ impl Beat {
                     .and_then(|s| s.ok())
             });
             let running = stream.as_ref().is_some_and(|s| s.play().is_ok());
-            while self.on.load(Ordering::Relaxed) && running && !broken.load(Ordering::Relaxed) {
+            while self.wanted(turn) && running && !broken.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_secs(1));
                 // Headphones plugged in: follow the sound.
                 if host.default_output_device().is_some_and(|d| name(&d) != current) {
@@ -122,6 +134,22 @@ impl Ear {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_pause_does_not_leave_a_second_listener_behind() {
+        let b = Beat::default();
+        b.listen(true);
+        let first = b.turn.load(Ordering::Relaxed);
+        b.listen(true);
+        assert!(b.wanted(first));
+        // Between two songs: off and on again before the first listener has looked.
+        b.listen(false);
+        b.listen(true);
+        let second = b.turn.load(Ordering::Relaxed);
+        assert!(!b.wanted(first) && b.wanted(second));
+        b.listen(false);
+        assert!(!b.wanted(second));
+    }
 
     #[test]
     fn hears_kicks_and_ignores_steady_sound() {

@@ -39,20 +39,24 @@ impl Store {
         Store { cache: data.join("cache"), own: data.join("lyrics"), web: true }
     }
 
+    /// Of several that fit, the one that was put there last.
     fn own_file(&self, t: &Track) -> Option<PathBuf> {
         let key = t.key();
         let named = format!("{} - {}", t.artist, t.title);
         let wanted = [matcher::normalize(&named), matcher::normalize(&t.title)];
-        std::fs::read_dir(&self.own).ok()?.flatten().map(|e| e.path()).find(|p| {
+        let fits = |p: &PathBuf| {
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
             let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
             ["lrc", "ttml", "yrc", "txt"].contains(&ext.as_str())
                 && (stem == key || !stem.is_empty() && wanted.contains(&matcher::normalize(stem)))
-        })
+        };
+        // Copying a file keeps the time it was last changed, but not the time it was made.
+        let since = |p: &PathBuf| p.metadata().ok().map(|m| m.modified().ok().max(m.created().ok()));
+        std::fs::read_dir(&self.own).ok()?.flatten().map(|e| e.path()).filter(fits).max_by_key(since)
     }
 
     pub fn local(&self, t: &Track) -> Option<Lyrics> {
-        let text = std::fs::read_to_string(self.own_file(t)?).ok()?;
+        let text = parse::decode(&std::fs::read(self.own_file(t)?).ok()?);
         parse::parse_any(&text, "Your file").or_else(|| parse::from_plain(&text, t.duration, "Your file"))
     }
 
@@ -74,7 +78,7 @@ impl Store {
 
     /// Keeps a dropped file as this song's lyrics.
     pub fn adopt(&self, t: &Track, file: &Path) -> Result<Lyrics, String> {
-        let text = std::fs::read_to_string(file).map_err(|e| format!("Could not read the file: {e}"))?;
+        let text = parse::decode(&std::fs::read(file).map_err(|e| format!("Could not read the file: {e}"))?);
         let l = parse::parse_any(&text, "Your file")
             .or_else(|| parse::from_plain(&text, t.duration, "Your file"))
             .ok_or("There are no timed lyrics in that file.")?;
@@ -316,6 +320,15 @@ mod tests {
         assert_eq!(s.cached(&want()).unwrap(), l);
         s.forget(&want());
         assert!(s.cached(&want()).is_none());
+        // What is dropped on the window takes over, whatever was there and however it was saved.
+        let wide: Vec<u8> = [0xff, 0xfe].into_iter().chain("[00:02.00]déjà".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        for (name, bytes, text) in [("a.lrc", wide, "déjà"), ("b.txt", b"[00:03.00]na\xefve".to_vec(), "naïve")] {
+            std::thread::sleep(Duration::from_millis(20));
+            let file = dir.join(name);
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(s.adopt(&want(), &file).unwrap().text(), text);
+            assert_eq!(s.local(&want()).unwrap().text(), text);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

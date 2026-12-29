@@ -39,19 +39,20 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
         t: cx.model.lyric_time(cx.now) + 0.016,
         wall: cx.wall,
         beat: if cx.model.demo { crate::app::demo_beat(cx.model.position(cx.now)) } else { cx.model.beat.level() },
-        clock: system::clock().0,
+        clock: system::now().short(),
         ..Default::default()
     };
     let ppp = ctx.pixels_per_point();
     let has_cover = cx.model.cover.is_some();
+    let wall = cx.wall;
     cx.scene(ui, r, |text, size| {
         let mut c = Canvas::new(text, size);
-        lyra_engine::frame::backdrop(&mut c, 0.5 - 0.2 * words);
+        Scenery::colours(0.5 - 0.2 * words, wall).draw(&mut c);
         if has_cover && words < 1.0 {
             let at = (cover.center() - r.min) * ppp;
             let fade = s * ppp * lerp(0.2, 0.0, big);
             let half = glam::Vec2::splat(s * ppp * 0.5);
-            c.cover_part(glam::vec2(at.x, at.y), half, [0.0, 0.0, 1.0, 1.0], 0.0, 1.0 - words, false, glam::vec2(fade, fade * 1.5));
+            c.cover_part(glam::vec2(at.x, at.y), half, [0.0, 0.0, 1.0, 1.0], 0.0, 1.0 - words, glam::vec2(fade, fade * 1.5));
         }
         let mut quads = c.finish().quads;
         if words > 0.0 {
@@ -281,13 +282,13 @@ fn bar(ui: &mut Eui, cx: &mut Cx, r: Rect) {
 /// Before anything plays: what to do, and whether the players are there.
 fn empty(ui: &mut Eui, cx: &mut Cx, r: Rect) {
     let look = cx.look();
-    let (runner, mut light) = (cx.wall as f32 / 5.0, cx.model.settings.light.clone());
+    let (wall, mut light) = (cx.wall, cx.model.settings.light.clone());
     light.thickness *= 0.5;
     cx.scene(ui, r, |text, size| {
         let mut c = Canvas::new(text, size);
-        lyra_engine::frame::backdrop(&mut c, 0.16);
-        let run = Runner { phase: runner.fract(), level: 0.0, time: runner * 5.0 };
-        lyra_engine::light::draw(&mut c, &light, &look.theme, &run, 0.0, 0.7);
+        Scenery::colours(0.16, wall).draw(&mut c);
+        let run = Runner { phase: (wall / 5.0).fract() as f32, level: 0.0, time: (wall % 3600.0) as f32 };
+        lyra_engine::light::draw(&mut c, &light, &look.theme, &run, [glam::Vec2::ZERO, size], 0.7);
         c.finish().quads
     });
     let mid = r.center();

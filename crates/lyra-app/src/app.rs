@@ -4,15 +4,17 @@ use crate::gfx::Gfx;
 use crate::model::Model;
 use crate::overlay::{areas, Overlay};
 use crate::player::{self, Command, Event};
-use crate::stage::{self, Scene};
 use crate::tray::{spell, Act, Keys, Tray};
 use crate::ui::{Page, Ui};
 use crate::{model, system};
-use lyra_core::settings::LightMotion;
+use lyra_core::settings::{Backdrop, LightMotion, Taskbar};
 use lyra_core::{demo, Song, Theme};
 use lyra_engine::canvas::Canvas;
+use lyra_engine::ease::smooth;
 use lyra_engine::frame::Moment;
 use lyra_engine::light::{self, Runner};
+use lyra_engine::stage::{self, Playing, Scene};
+use lyra_engine::text::FACES;
 use lyra_engine::{styles, Director, Look, Quad, Text, STYLES};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -45,6 +47,15 @@ struct Stage {
     closing: Option<Instant>,
     /// Where the pointer was, to tell a real move from a nudge of the desk.
     pointer: Option<(i32, i32)>,
+    /// The keyboard has been in it.
+    held: bool,
+}
+
+/// The words on screen: whose they are, the style they are in, and how far the song was.
+struct Scroll {
+    song: Arc<Song>,
+    style: usize,
+    t: f64,
 }
 
 const STAGE_IN: f32 = 0.7;
@@ -63,17 +74,29 @@ pub struct App {
     tray: Option<Tray>,
     keys: Option<Keys>,
     keys_set: bool,
+    /// Where the overlays were last put.
+    taskbar: Taskbar,
     stage: Option<Stage>,
     runner: Runner,
     /// How visible the lyrics and the light are; they fade, never blink.
     lyrics_in: f32,
     light_in: f32,
+    /// The same for the picture behind the stage, the cover and the song in its corner, and
+    /// its pause sign.
+    art_in: f32,
+    cover_in: f32,
+    song_in: f32,
+    paused_in: f32,
     toast: Option<(String, Instant)>,
+    /// The words on screen, and those that were until the song or the style changed.
+    scroll: Option<Scroll>,
+    leaving: Option<(Scroll, Instant)>,
     fullscreen: Option<(i32, i32)>,
     saver_running: bool,
     awake: bool,
     battery: bool,
     warmed: (u64, String, String),
+    demo_warm: bool,
     cover_id: u64,
     last: Instant,
     /// Pauses with the music, so a paused picture is still.
@@ -108,16 +131,24 @@ impl App {
             tray: None,
             keys: None,
             keys_set: false,
+            taskbar: Taskbar::Behind,
             stage: None,
             runner: Runner::default(),
             lyrics_in: 0.0,
             light_in: 0.0,
+            art_in: 0.0,
+            cover_in: 0.0,
+            song_in: 0.0,
+            paused_in: 0.0,
             toast: None,
+            scroll: None,
+            leaving: None,
             fullscreen: None,
             saver_running: false,
             awake: false,
             battery: system::on_battery(),
             warmed: Default::default(),
+            demo_warm: false,
             cover_id: u64::MAX,
             last: now,
             wall: 0.0,
@@ -155,6 +186,10 @@ impl App {
             };
             self.tray = Tray::new(act(&self.proxy));
             self.keys = Some(Keys::new(act(&self.proxy)));
+        }
+        if !self.start.saver {
+            let dir = self.model.dir.clone();
+            std::thread::spawn(move || system::catch_up(&dir));
         }
         if self.start.demo {
             self.model.start_demo();
@@ -209,11 +244,12 @@ impl App {
 
     fn open_stage(&mut self) {
         if self.stage.is_none() {
-            self.stage = Some(Stage { since: Instant::now(), closing: None, pointer: system::pointer() });
+            self.stage = Some(Stage { since: Instant::now(), closing: None, pointer: system::pointer(), held: false });
             for o in &mut self.overlays {
                 o.show(true);
                 o.solid(true);
             }
+            self.stack();
             if let Some(o) = self.overlays.first() {
                 system::focus(&o.window);
             }
@@ -228,13 +264,16 @@ impl App {
         }
     }
 
-    /// Puts the overlays above everything, except Lyra's own window while it is used.
+    /// Puts the overlays above everything, except Lyra's own window while it is used, and
+    /// the taskbar when the light is to pass behind it.
     fn stack(&self) {
-        let under = self.ui.as_ref().and_then(|u| u.in_front()).filter(|_| self.stage.is_none());
+        let desktop = self.stage.is_none();
+        let under = self.ui.as_ref().and_then(|u| u.in_front()).filter(|_| desktop);
+        let behind = desktop && self.model.settings.light.taskbar == Taskbar::Behind;
         for o in self.overlays.iter().filter(|o| o.shown) {
             match under {
                 Some(w) => system::tuck(&o.window, w),
-                None => system::raise(&o.window),
+                None => system::raise(&o.window, behind),
             }
         }
     }
@@ -267,6 +306,12 @@ impl App {
             Act::Earlier => self.nudge(-0.1),
             Act::Demo if self.model.demo => self.model.stop_demo(),
             Act::Demo => self.model.start_demo(),
+            Act::Picture => {
+                if let Some(ui) = &self.ui {
+                    system::choose_picture(ui.handle(), self.model.on_chosen());
+                }
+                return;
+            }
             Act::Show => self.show_window(),
             Act::Quit => el.exit(),
         }
@@ -292,10 +337,19 @@ impl App {
             self.checks = now + Duration::from_millis(500);
             self.fullscreen = if self.model.settings.hide_in_fullscreen { system::fullscreen_at() } else { None };
             self.saver_running = !self.start.saver && system::saver_running();
+            // Gone to another program, with Alt+Tab say: the stage would only be in the way.
+            if let (Some(s), Some(o), false) = (&mut self.stage, self.overlays.first(), self.start.saver) {
+                match system::in_use(&o.window) {
+                    Some(true) => s.held = true,
+                    Some(false) if s.held => self.close_stage(),
+                    _ => {}
+                }
+            }
         }
         if now >= self.slow_checks {
             self.slow_checks = now + Duration::from_secs(2);
             self.battery = system::on_battery();
+            self.model.tick(now);
             let list = areas(el);
             if list.len() != self.overlays.len() || !self.overlays.iter().all(|o| list.contains(&o.area)) {
                 self.make_overlays(el);
@@ -341,23 +395,36 @@ impl App {
     }
 
     /// Gets letters and the cover ready for the GPU.
-    fn prepare(&mut self) {
+    fn prepare(&mut self, now: Instant) {
         let Some(gfx) = &self.gfx else { return };
-        let m = &self.model;
+        let m = &mut self.model;
+        // Nothing that can wait is done while Windows is starting.
+        let seen = self.ui.as_ref().is_some_and(|u| u.visible());
+        let needed = seen || m.has_song() || self.stage.is_some();
+        if needed || !FACES.iter().any(|f| f.0 == m.settings.font) {
+            self.text.read_fonts();
+        }
         let want = (m.song_id, m.settings.font.clone(), m.settings.style.clone());
-        if want != self.warmed {
-            let fonts: Vec<_> = [m.settings.font.as_str(), "sans"].iter().map(|f| self.text.font(f)).collect();
+        if needed && want != self.warmed {
+            let fonts = [m.settings.font.as_str(), "sans"].map(|f| self.text.font(f));
             self.text.warm(&m.song, &fonts);
-            if self.warmed == Default::default() {
-                self.text.warm(&self.demo_song, &fonts);
-            }
+            stage::warm(&mut self.text);
             self.warmed = want;
         }
+        if seen && !std::mem::replace(&mut self.demo_warm, true) {
+            let fonts = [m.settings.font.as_str(), "sans"].map(|f| self.text.font(f));
+            self.text.warm(&self.demo_song, &fonts);
+        }
         self.text.warm_poll();
+        m.want_picture();
+        let mut e = gfx.engine.lock().unwrap();
+        e.gpu.fade = m.cover_fade(now);
+        if let Some(p) = m.picture.take() {
+            e.gpu.set_picture(&p);
+        }
         if m.cover_id != self.cover_id {
             self.cover_id = m.cover_id;
             let side = lyra_engine::gpu::COVER;
-            let mut e = gfx.engine.lock().unwrap();
             match &m.cover {
                 Some(px) => e.gpu.set_cover(px, side),
                 None if m.has_song() => e.gpu.set_cover(&[46, 40, 42, 255].repeat(4), 2),
@@ -376,13 +443,16 @@ impl App {
         if self.gfx.as_ref().is_some_and(|g| g.lost.load(std::sync::atomic::Ordering::Relaxed)) {
             // A driver update or a sleep can take the device away; build it all again.
             self.overlays.clear();
+            let (open, page) = self.ui.as_ref().map_or((false, None), |u| (u.visible(), Some(u.page())));
             self.ui = None;
             self.gfx = None;
-            let hidden = Start { tray: true, demo: false, stage: false, ..self.start.clone() };
-            let start = std::mem::replace(&mut self.start, hidden);
-            let old = self.stage.take();
+            let again = Start { tray: !open, demo: false, stage: false, page, ..self.start.clone() };
+            let start = std::mem::replace(&mut self.start, again);
+            let stage = self.stage.take();
             self.cover_id = u64::MAX;
+            self.model.picture_lost();
             self.warmed = Default::default();
+            self.demo_warm = false;
             self.text = Text::new();
             self.tray = None;
             self.keys = None;
@@ -390,14 +460,16 @@ impl App {
             self.synced.clear();
             let opened = self.open(el);
             self.start = start;
-            self.stage = old;
             if let Err(e) = opened {
                 self.failed = Some(format!("The graphics device was lost: {e}"));
                 el.exit();
+            } else if stage.is_some() {
+                self.open_stage();
+                self.stage = stage;
             }
             return;
         }
-        self.prepare();
+        self.prepare(now);
 
         let dt = now.saturating_duration_since(self.last).as_secs_f32().min(0.1);
         self.last = now;
@@ -448,6 +520,7 @@ impl App {
                     for o in &self.overlays {
                         o.solid(false);
                     }
+                    self.stack();
                     if self.model.settings.stage.lock_on_exit {
                         system::lock();
                     }
@@ -471,6 +544,13 @@ impl App {
         };
         toward(&mut self.lyrics_in, want_lyrics && !hidden, 0.3);
         toward(&mut self.light_in, want_light && !hidden, 0.8);
+        let art = if s.stage.backdrop == Backdrop::Picture { m.has_picture } else { m.cover.is_some() };
+        // Behind a closed stage there is nothing to fade.
+        let gently = |secs: f32| if staged { secs } else { 0.001 };
+        toward(&mut self.art_in, art, gently(0.9));
+        toward(&mut self.cover_in, m.cover.is_some(), gently(0.9));
+        toward(&mut self.song_in, m.has_song(), gently(0.4));
+        toward(&mut self.paused_in, !playing, gently(0.25));
 
         let style = &STYLES[styles::index(&s.style)];
         let listen = playing
@@ -486,9 +566,40 @@ impl App {
         }
 
         let theme: Theme = m.cover_theme(now);
-        let look = Look::new(s, theme);
+        let mut look = Look::new(s, theme);
+        if staged {
+            look.position = stage::place(s);
+        }
         let t = m.lyric_time(now) + 0.016;
-        let clock = system::clock();
+        // Another song or another style: what was there steps back before the new comes in.
+        let scroll = Scroll { song: m.song.clone(), style: look.style, t };
+        if let Some(old) = self.scroll.replace(scroll) {
+            if self.lyrics_in > 0.0 && !old.song.words.is_empty() && (old.style != look.style || !Arc::ptr_eq(&old.song, &m.song)) {
+                self.leaving = Some((old, now));
+            }
+        }
+        let since = |at: Instant| now.saturating_duration_since(at).as_secs_f32();
+        let (mut going, mut coming) = (0.0, 1.0);
+        if let Some((_, at)) = &self.leaving {
+            going = 1.0 - smooth(since(*at) / 0.24);
+            coming = smooth((since(*at) - 0.1) / 0.24);
+            if coming >= 1.0 {
+                self.leaving = None;
+            }
+        }
+        let time = system::now();
+        let clock = time.short();
+        let fade = m.cover_fade(now);
+        let song = Playing {
+            here: self.song_in,
+            title: &m.track.title,
+            artist: &m.track.artist,
+            before: (&m.before.0, &m.before.1),
+            cover: self.cover_in,
+            age: now.saturating_duration_since(m.track_at).as_secs_f32(),
+            progress: (m.duration() > 0.0).then(|| (m.position(now) / m.duration()) as f32),
+            paused: self.paused_in,
+        };
         let pointer = system::pointer();
         let toast = self.toast.as_ref().map(|(w, at)| (w.as_str(), now.saturating_duration_since(*at).as_secs_f32()));
         let toast = toast.filter(|(_, age)| *age < 1.7);
@@ -501,15 +612,17 @@ impl App {
         let mut restack = false;
         let mut hz: f64 = 60.0;
         let mut frames: Vec<(usize, Vec<Quad>)> = Vec::new();
+        let letters = self.text.generation;
         for (i, o) in self.overlays.iter_mut().enumerate() {
             let blocked = !staged && self.fullscreen == Some(o.area.at);
-            let words = self.lyrics_in > 0.0 && !blocked && !s.hidden_displays.contains(&o.area.id);
+            // A display without lyrics on its desktop still has them on the stage.
+            let words = self.lyrics_in > 0.0 && !blocked && (staged || !s.hidden_displays.contains(&o.area.id));
             let lit = self.light_in > 0.0 && !blocked && !s.light_hidden_displays.contains(&o.area.id);
             let note = toast.filter(|_| i == 0 && !staged);
             if !(words || lit || staged || note.is_some()) {
                 if o.shown {
-                    if o.changed(&[]) {
-                        o.present(gfx, Vec::new(), 0.0);
+                    if o.changed(&[], fade) {
+                        o.present(gfx, Vec::new());
                     }
                     o.show(false);
                 }
@@ -520,13 +633,15 @@ impl App {
             let size = o.size();
             let scene = Scene {
                 size,
-                alpha: lyra_engine::ease::smooth(stage_a),
+                alpha: smooth(stage_a),
                 settings: s,
                 theme: look.theme,
-                clock: &clock,
-                hint: if i == 0 { hint } else { "" },
+                time,
+                wall: self.wall,
                 age: stage_age,
-                has_cover: m.cover.is_some(),
+                art: self.art_in,
+                song: (self.song_in > 0.0).then_some(song),
+                hint: if i == 0 { hint } else { "" },
             };
             let mut quads = if staged { stage::behind(&mut self.text, &scene) } else { Vec::new() };
             if words {
@@ -538,16 +653,24 @@ impl App {
                     size,
                     beat,
                     pointer: local.filter(|p| !staged && on(p)),
-                    clock: clock.0.clone(),
+                    clock: clock.clone(),
+                    floor: if staged { 0.0 } else { o.taskbar[3] },
                 };
-                let a = lyra_engine::ease::smooth(self.lyrics_in) * if staged { scene.alpha } else { s.opacity };
-                quads.extend(Director::draw(&mut self.text, &m.song, &look, &moment, a));
+                let a = smooth(self.lyrics_in) * if staged { scene.alpha } else { s.opacity };
+                if let Some((old, at)) = self.leaving.as_ref().filter(|_| going > 0.0) {
+                    let look = Look { style: old.style, ..look.clone() };
+                    let moment = Moment { t: old.t + since(*at) as f64, ..moment.clone() };
+                    quads.extend(Director::draw(&mut self.text, &old.song, &look, &moment, a * going));
+                }
+                quads.extend(Director::draw(&mut self.text, &m.song, &look, &moment, a * coming));
             }
             if lit {
-                let mut c = Canvas::new(&mut self.text, glam::vec2(size.0, size.1));
-                let inset = if staged { 0.0 } else { o.taskbar };
-                let a = lyra_engine::ease::smooth(self.light_in) * if staged { scene.alpha } else { 1.0 };
-                light::draw(&mut c, &s.light, &look.theme, &self.runner, inset, a);
+                let mut c = Canvas::new(&mut self.text, size.into());
+                let beside = !staged && s.light.taskbar == Taskbar::Beside;
+                let [left, top, right, bottom] = if beside { o.taskbar } else { [0.0; 4] };
+                let around = [glam::vec2(left, top), glam::vec2(size.0 - right, size.1 - bottom)];
+                let a = smooth(self.light_in) * if staged { scene.alpha } else { 1.0 };
+                light::draw(&mut c, &s.light, &look.theme, &self.runner, around, a);
                 quads.extend(c.finish().quads);
             }
             if staged {
@@ -558,9 +681,17 @@ impl App {
             }
             waiting = true;
             hz = if i == 0 { o.area.hz } else { hz.max(o.area.hz) };
-            if o.changed(&quads) {
+            if o.changed(&quads, fade) {
                 frames.push((i, quads));
             }
+        }
+        if std::mem::replace(&mut self.taskbar, s.light.taskbar) != s.light.taskbar || restack {
+            self.stack();
+        }
+        if self.text.generation != letters {
+            // The atlas filled up and was emptied on the way, so what was drawn before that
+            // points at the wrong letters. Once more, with what is in it now.
+            return Some(now);
         }
         if !frames.is_empty() {
             gfx.engine.lock().unwrap().gpu.upload(&mut self.text);
@@ -569,26 +700,27 @@ impl App {
             let o = &mut self.overlays[i];
             // One window waits for its display; the rest keep up with it.
             o.set_paced(!paced);
-            let shown = o.present(gfx, quads, (self.wall % 3600.0) as f32);
+            let shown = o.present(gfx, quads);
             paced |= shown;
             presented |= shown;
         }
         if toast.is_none() {
             self.toast = None;
         }
-        if restack {
-            self.stack();
-        }
         if !waiting {
             return None;
         }
         let still = !playing
             && !staged
+            && fade >= 1.0
             && self.toast.is_none()
+            && self.leaving.is_none()
             && !(self.light_in > 0.0)
             && (self.lyrics_in == 0.0 || self.lyrics_in == 1.0);
         if still {
-            return None;
+            // Even then some words make way for the pointer.
+            let dodges = self.lyrics_in > 0.0 && style.dodges();
+            return dodges.then(|| now + Duration::from_millis(33));
         }
         let limit = match (s.fps, self.battery) {
             (0, true) => 60.0,
@@ -596,6 +728,9 @@ impl App {
             (n, true) => (n as f64).min(60.0),
             (n, false) => n as f64,
         };
+        // Without music only the clock and a slow drift are left on the stage.
+        let calm = staged && !playing && self.paused_in >= 1.0 && fade >= 1.0 && stage_age > 8.0 && time.second > 1.5;
+        let limit = if calm && self.stage.as_ref().is_some_and(|s| s.closing.is_none()) { f64::min(limit, 30.0) } else { limit };
         let fps = hz.min(limit);
         // The display sets the pace when it can; otherwise the clock does.
         if presented && limit >= hz - 1.0 {

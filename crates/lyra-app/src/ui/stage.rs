@@ -1,14 +1,14 @@
 //! The full-screen scene, and the screen saver.
 
 use super::*;
-use lyra_core::settings::Backdrop;
+use lyra_core::settings::{Backdrop, ClockFace, Stage};
+use lyra_engine::stage;
 
 pub fn page(ui: &mut Eui, cx: &mut Cx) {
     let mut look = cx.look();
-    look.position = (0.5, 0.56);
-    let backdrop = if cx.model.settings.stage.backdrop == Backdrop::Cover { 0.5 } else { 0.0 };
+    look.position = stage::place(&cx.model.settings);
     let light = cx.model.settings.light.on;
-    let v = Preview { look, words: true, light, clock: true, backdrop, radius: 14.0 };
+    let v = Preview { look, words: true, light, behind: Backing::Stage };
     let about = "Like a lock screen for your music: the time, the light and the lyrics, over everything.";
     look::pinned(ui, cx, "Stage", about, v, |ui, cx| {
         let skin = cx.skin;
@@ -21,17 +21,46 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
             }
         });
         let mut s = cx.model.settings.clone();
-        group(ui, "", |ui| {
-            switch_row(ui, cx, "Show the time and date", "", &mut s.stage.clock);
-            row(ui, "Background", "", 260.0, |ui| {
-                choice(ui, &skin, &mut s.stage.backdrop, &[(Backdrop::Black, "Black"), (Backdrop::Cover, "Cover colours")])
+        let g = &mut s.stage;
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new("Clock").font(bold(15.0)).color(TEXT));
+        ui.add_space(2.0);
+        clocks(ui, cx, g);
+        ui.add_space(4.0);
+        let note = "Styles that need the whole screen use the small one, in the corner.";
+        ui.label(egui::RichText::new(note).font(plain(12.5)).color(DIM));
+        group(ui, "Background", |ui| {
+            row(ui, "Behind the lyrics", "", 330.0, |ui| {
+                let all = [(Backdrop::Art, "Album art"), (Backdrop::Cover, "Colours"), (Backdrop::Picture, "Picture"), (Backdrop::Black, "Black")];
+                choice(ui, &skin, &mut g.backdrop, &all)
             });
+            if g.backdrop == Backdrop::Picture {
+                let file = std::path::Path::new(&g.picture).file_name().map(|n| n.to_string_lossy().into_owned());
+                let hint = file.unwrap_or_else(|| "Choose one, or drop it on this window.".into());
+                row(ui, "Your picture", &hint, 150.0, |ui| {
+                    if button(ui, cx, "image", "Choose", Kind::Plain).clicked() {
+                        cx.acts.push(Act::Picture);
+                    }
+                });
+            }
+            if g.backdrop != Backdrop::Black {
+                if g.backdrop != Backdrop::Cover {
+                    slide_row(ui, "Blur", "", &mut g.blur, 0.0..=1.0, percent);
+                }
+                slide_row(ui, "Opacity", "", &mut g.opacity, 0.05..=1.0, percent);
+                let hint = "Shades it, most of all behind the words, so that they stay easy to read.";
+                slide_row(ui, "Darkness", hint, &mut g.darkness, 0.0..=1.0, percent);
+            }
+        });
+        group(ui, "Around the lyrics", |ui| {
+            let hint = "The cover, the title and how far along the song is, in the lower corner.";
+            switch_row(ui, cx, "Show what is playing", hint, &mut g.now_playing);
             switch_row(
                 ui,
                 cx,
                 "Lock Windows when it closes",
                 "Leaving the stage goes to the Windows sign-in screen. The stage itself does not guard your computer.",
-                &mut s.stage.lock_on_exit,
+                &mut g.lock_on_exit,
             );
         });
         group(ui, "Screen saver", |ui| {
@@ -57,4 +86,44 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
             cx.saved(true);
         }
     });
+}
+
+/// Every clock, running, to pick one from.
+fn clocks(ui: &mut Eui, cx: &mut Cx, g: &mut Stage) {
+    const ALL: [(Option<ClockFace>, &str); 7] = [
+        (Some(ClockFace::Classic), "Classic"),
+        (Some(ClockFace::Stacked), "Stacked"),
+        (Some(ClockFace::Flip), "Flip"),
+        (Some(ClockFace::Dial), "Dial"),
+        (Some(ClockFace::Words), "In words"),
+        (Some(ClockFace::Small), "Small"),
+        (None, "None"),
+    ];
+    let (gap, high) = (10.0, 104.0);
+    let w = (ui.available_width() - gap * 3.0) / 4.0;
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), high * 2.0 + gap), Sense::hover());
+    let theme = cx.look().theme;
+    let time = system::now();
+    for (i, (face, name)) in ALL.into_iter().enumerate() {
+        let at = pos2(r.left() + (i % 4) as f32 * (w + gap), r.top() + (i / 4) as f32 * (high + gap));
+        let c = Rect::from_min_size(at, vec2(w, high));
+        let resp = ui.interact(c, ui.scope_id().with(name), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let on = face == g.clock.then_some(g.face);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
+        let lit = ui.ctx().animate_bool(resp.id, on);
+        let over = if resp.hovered() || resp.has_focus() { 0.05 } else { 0.0 };
+        ui.painter().rect_filled(c, 12.0, PANEL.lerp_to_gamma(cx.skin.wash, lit).lerp_to_gamma(Color32::WHITE, over));
+        if let Some(face) = face {
+            let picture = Rect::from_min_max(c.min, pos2(c.right(), c.bottom() - 20.0));
+            cx.scene(ui, picture, |text, size| stage::sample(text, size, face, &time, &theme));
+        } else {
+            cx.icons.paint(ui, "minus", pos2(c.center().x, c.center().y - 8.0), 18.0, DIM);
+        }
+        ui.painter().text(pos2(c.center().x, c.bottom() - 15.0), egui::Align2::CENTER_CENTER, name, plain(12.0), DIM);
+        ui.painter().rect_stroke(c, 12.0, egui::Stroke::new(1.5, cx.skin.accent.gamma_multiply(lit)), egui::StrokeKind::Inside);
+        if resp.clicked() {
+            g.clock = face.is_some();
+            g.face = face.unwrap_or(g.face);
+        }
+    }
 }

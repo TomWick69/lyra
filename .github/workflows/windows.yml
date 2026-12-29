@@ -32,7 +32,8 @@ jobs:
       - name: Run it
         shell: powershell
         timeout-minutes: 6
-        run: tools/check/windows.ps1 -Bin target/release -Out shots
+        # On branches the pictures go into the log as well, to be looked at before main.
+        run: tools/check/windows.ps1 -Bin target/release -Out shots -Inline:($env:GITHUB_REF -ne 'refs/heads/main')
       - uses: actions/upload-artifact@v4
         if: always()
         with:

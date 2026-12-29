@@ -7,68 +7,91 @@ use glam::{EulerRot, Quat};
 /// Words land one by one on a wall of type that drifts in space.
 pub fn ship(f: &Frame, c: &mut Canvas) {
     let song = f.song;
-    // Every phrase row is stretched to the width of the wall.
-    let rows: Vec<Range<usize>> = {
-        let now = song.phrases.partition_point(|p| p.start - 0.2 <= f.t);
-        song.phrases[now.saturating_sub(5)..now].iter().flat_map(|p| p.rows.clone()).collect()
-    };
-    let Some(newest) = rows.iter().rposition(|r| song.words[r.start].start - 0.2 <= f.t) else { return };
+    // Every phrase row is stretched to the width of the wall, newest first.
+    let begun = song.phrases.partition_point(|p| p.start - 0.2 <= f.t);
+    let mut rows = song.phrases[..begun]
+        .iter()
+        .rev()
+        .flat_map(|p| p.rows.iter().rev())
+        .skip_while(|r| song.words[r.start].start - 0.2 > f.t)
+        .peekable();
+    let Some(first) = rows.peek() else { return };
     let width = f.em * 6.6;
-    let w = f.wall as f32;
-    // Each landing knocks the wall back a little.
+    // Each landing knocks the wall back a little, and turns it from where it was hit.
     let mut knock = 0.0;
+    let mut twist = vec2(0.0, 0.0);
     if let Some(i) = song.word_at(f.t) {
         for k in i.saturating_sub(2)..=i {
             let x = f.since(song.words[k].start + 0.05);
             if x > 0.0 {
-                knock += (-x * 9.0).exp() * (x * 30.0).sin() * 0.5;
+                let hit = (-x * 9.0).exp() * (x * 30.0).sin() * lerp(0.3, 0.65, hash(k, 811));
+                knock += hit;
+                twist += vec2(hash(k, 812) - 0.5, hash(k, 813) - 0.5) * hit;
             }
         }
     }
     let turn = Quat::from_euler(
         EulerRot::YXZ,
-        0.36 * (w * 0.31).sin(),
-        -0.13 + 0.11 * (w * 0.23).cos() + knock * 0.02,
-        0.05 * (w * 0.19).sin(),
+        0.34 * f.wave(0.31, 0.0) + 0.05 * f.wave(0.83, 1.0) + twist.x * 0.07,
+        -0.12 + 0.11 * f.wave(0.23, 1.57) + 0.03 * f.wave(0.61, 0.6) + knock * 0.02 + twist.y * 0.05,
+        0.05 * f.wave(0.19, 0.0) + twist.x * 0.03,
     );
-    let mut placed = Vec::new();
-    for r in &rows[..=newest] {
-        let (_, natural) = row(f, c.text, r.clone(), f.em, false);
-        let em = (f.em * width / natural.max(1.0)).clamp(f.em * 0.62, f.em * 2.1);
-        placed.push((r.clone(), em, em * 0.93));
-    }
-    // The wall rises as each new row begins.
-    let rise = |r: &Range<usize>| in_out(f.since(song.words[r.start].start - 0.2) / 0.38);
+    // The wall rises as each new row begins, never twice at quite the same speed.
+    let rise = in_out(f.since(song.words[first.start].start - 0.2) / lerp(0.32, 0.46, hash(first.start, 814)));
     let mut y = f.center.y + f.em * 2.1;
-    y += placed[newest].2 * (1.0 - rise(&placed[newest].0));
-    let mid = f.center;
-    c.in_space(mid, turn, f.em * (1.4 + 0.5 * (w * 0.17).sin()) + knock * f.em * 0.7, |c| {
-        for (n, (r, em, height)) in placed.iter().enumerate().rev() {
-            let age = newest - n;
+    let mut hush = 1.0;
+    let mut until = f.t;
+    c.in_space(f.center, turn, f.em * (1.4 + 0.5 * f.wave(0.17, 0.0)) + knock * f.em * 0.7, |c| {
+        for (age, r) in rows.enumerate() {
+            // A long silence clears the wall for good.
+            hush *= 1.0 - smooth((until.min(f.t) - song.words[r.end - 1].end - 1.9) as f32 / 0.7);
+            until = song.words[r.start].start;
+            let (_, natural) = row(f, c.text, r.clone(), f.em, false);
+            let em = &(f.em * width / natural.max(1.0)).clamp(f.em * 0.62, f.em * 2.1);
+            let height = em * 0.93;
+            if age == 0 {
+                y += height * (1.0 - rise);
+            }
+            let above = (f.center.y + f.em * 2.6 - y) / (f.em * 6.8);
+            let fade = hush * (1.0 - smooth((above - 0.35) / 0.6));
+            if fade <= 0.0 {
+                break;
+            }
+            let old = if age == 0 { 0.0 } else { (age as f32 - 1.0 + rise) * 0.45 };
             let (words, full) = row(f, c.text, r.clone(), *em, false);
             let left = f.center.x - full * 0.5;
-            let above = (f.center.y + f.em * 2.6 - y) / (f.em * 6.8);
-            let fade = 1.0 - smooth((above - 0.35) / 0.6);
             for p in &words {
                 let sw = &song.words[p.word];
+                let own = |k: usize| hash(p.word, 820 + k);
                 let x = f.since(sw.start - 0.13);
                 if x <= 0.0 {
                     continue;
                 }
-                let land = in_cubic(x / 0.17);
+                // Thrown from a different spot each time; some spin in, some come flat.
+                let far = 1.0 - in_cubic(x / lerp(0.15, 0.2, own(0)));
                 let after = f.since(sw.start + 0.04);
                 let hot = (-after.max(0.0) * 2.4).exp();
-                let base = if age == 0 { f.theme.lyric } else { f.theme.lyric.mix(f.theme.secondary, (age as f32 * 0.45).min(1.0)) };
+                let base = f.theme.lyric.mix(f.theme.secondary, old.min(1.0));
                 let color = base.mix(Rgb::WHITE, hot * 0.45);
-                c.depth = -(1.0 - land) * f.size.y * 0.85;
+                c.depth = -far * f.size.y * lerp(0.7, 1.0, own(1));
                 c.scope(p.word * 2);
-                let ink = Ink::new(color).alpha(smooth(x / 0.1) * fade).blur((1.0 - land) * em * 0.1).weight(0.012);
-                let spin = (hash(p.word, 3) - 0.5) * 0.35 * (1.0 - land);
+                let ink = Ink::new(color).alpha(smooth(x / 0.1) * fade).blur(far * em * 0.1).weight(0.012);
+                // The impact: squashed for a moment, and a shiver.
+                let ring = if after > 0.0 { (-after * 13.0).exp() * (after * 42.0).cos() } else { 0.0 };
+                let pose = Pose {
+                    shift: vec2((own(2) - 0.5) * 0.5, (own(3) - 0.5) * 0.4) * far,
+                    turn: (own(4) - 0.5) * 0.55 * far + (own(5) - 0.5) * 0.03 * ring,
+                    skew: (own(6) - 0.5) * 0.5 * far,
+                    stretch: -0.05 * ring,
+                    ..Pose::still(ink)
+                };
                 let shaped = p.shaped.clone();
-                c.word(&shaped, vec2(left + p.text_x, y), *em, |_, _| Some(Pose { turn: spin, ..Pose::still(ink) }));
+                // It flies as one piece, so it turns about the middle of the word.
+                let pivot = vec2(left + p.text_x + shaped.width * em * 0.5, y - shaped.cap * 0.5 * em);
+                c.posed(&pose, pivot, *em, |c| c.word(&shaped, vec2(left + p.text_x, y), *em, |_, _| Some(Pose::still(ink))));
             }
             c.depth = 0.0;
-            y -= height * if n > 0 { 1.0 } else { 0.0 };
+            y -= height;
         }
     });
 }
@@ -83,41 +106,48 @@ pub fn fisheye_visual(f: &Frame, c: &mut Canvas) {
 /// Three words stacked tight, rolling up through a glass ball.
 fn bulge(f: &Frame, c: &mut Canvas, icons: bool) {
     let song = f.song;
-    let Some(now) = song.words.partition_point(|w| w.start - 0.12 <= f.t).checked_sub(1) else { return };
-    let quiet = (f.t - song.words[now].end) as f32;
-    let fade = 1.0 - smooth((quiet - 1.6) / 0.5);
+    let sung = song.words.partition_point(|w| w.start - 0.12 <= f.t);
     let em = f.em * 1.95;
     let height = em * 0.98;
-    let at = (0..=now).rev().take(4).fold(now as f32, |s, i| {
-        s - (1.0 - in_out(f.since(song.words[i].start - 0.12) / 0.3))
+    // The drum turns a little quicker or slower each time, and settles by a hair.
+    let at = (0..sung).rev().take(4).fold(sung as f32 - 1.0, |s, i| {
+        let x = f.since(song.words[i].start - 0.12);
+        s - (1.0 - out_back(in_out(x / lerp(0.27, 0.36, hash(i, 830))), lerp(0.0, 0.5, hash(i, 831))))
     });
     c.lens = Some(Lens { center: f.center, radius: vec2(em * 3.4, em * 1.55), power: 0.62 });
-    for i in now.saturating_sub(4)..(now + 3).min(song.words.len()) {
+    for i in sung.saturating_sub(5)..(sung + 2).min(song.words.len()) {
         let d = i as f32 - at;
         if d.abs() > 2.6 {
             continue;
         }
-        // Do not show words from a line that is still far off.
-        let soon = 1.0 - smooth(((song.words[i].start - f.t) as f32 - 1.4) / 0.6);
         let near = 1.0 - smooth((d.abs() - 0.15) / 0.85);
         let edge = 1.0 - smooth((d.abs() - 0.9) / 0.9);
         let show = icons && f.icons;
         let e = fit(f, c.text, i..i + 1, em, show, em * 5.4);
         let (words, full) = row(f, c.text, i..i + 1, e, show);
         let p = &words[0];
-        let left = f.center.x - full * 0.5;
+        let own = |k: usize| hash(i, 832 + k) - 0.5;
+        // Words lean and sidle a little while they roll, and stand straight in the middle.
+        let away = d.clamp(-1.6, 1.6);
+        let left = f.center.x - full * 0.5 + own(0) * em * 0.5 * away;
         let y = f.center.y + d * height;
         let color = f.theme.secondary.mix(f.theme.lyric, near);
-        let alpha = edge * soon * fade * lerp(0.75, 1.0, near);
+        let alpha = edge * awake(f, i, 0.12, 1.6) * lerp(0.75, 1.0, near);
         let ink = Ink::new(color).alpha(alpha).weight(near * 0.018);
+        let pose = Pose { turn: own(1) * 0.09 * away, skew: own(2) * 0.3 * away, ..Pose::still(ink) };
         c.scope(i);
-        if let Some((icon, x)) = p.icon {
-            let mut pose = Pose::still(Ink::new(f.theme.secondary.mix(f.theme.highlight, near * 0.35)).alpha(alpha));
-            pose.scale = lerp(0.7, 1.0, near) * (1.0 + 0.12 * (f.since(song.words[i].start) * 14.0).sin() * (-f.since(song.words[i].start).max(0.0) * 6.0).exp() * near);
-            c.icon(icon, vec2(left + x, y), ICON * e, &pose);
-        }
-        let shaped = p.shaped.clone();
-        c.word(&shaped, vec2(left + p.text_x, y + shaped.cap * 0.5 * e), e, |_, _| Some(Pose::still(ink)));
+        c.posed(&pose, vec2(f.center.x, y), e, |c| {
+            if let Some((icon, x)) = p.icon {
+                let since = f.since(song.words[i].start);
+                let mut pose = Pose::still(Ink::new(f.theme.secondary.mix(f.theme.highlight, near * 0.35)).alpha(alpha));
+                let bob = (since * 14.0).sin() * (-since.max(0.0) * 6.0).exp() * near;
+                pose.scale = lerp(0.7, 1.0, near) * (1.0 + 0.12 * bob);
+                pose.turn = own(3) * 0.5 * bob;
+                c.icon(icon, vec2(left + x, y), ICON * e, &pose);
+            }
+            let shaped = p.shaped.clone();
+            c.word(&shaped, vec2(left + p.text_x, y + shaped.cap * 0.5 * e), e, |_, _| Some(Pose::still(ink)));
+        });
     }
     c.lens = None;
 }
@@ -126,11 +156,13 @@ fn bulge(f: &Frame, c: &mut Canvas, icons: bool) {
 pub fn visual(f: &Frame, c: &mut Canvas) {
     let song = f.song;
     let next = song.phrases.partition_point(|p| p.start - 0.2 <= f.t);
-    for p in &song.phrases[next.saturating_sub(2)..next] {
-        let out = smooth(f.since(p.leave - 0.16) / 0.3);
-        if out >= 1.0 {
+    for id in next.saturating_sub(2)..next {
+        let p = &song.phrases[id];
+        let going = f.since(p.leave - 0.23);
+        if going > GONE {
             continue;
         }
+        let mood = Mood::of(id);
         let mut rows: Vec<Range<usize>> = Vec::new();
         let mut from = p.words().start;
         for i in p.words() {
@@ -148,9 +180,14 @@ pub fn visual(f: &Frame, c: &mut Canvas) {
         }
         let em = f.em * 1.25;
         let height = em * 1.1;
-        let arrived = |r: &Range<usize>| in_out_sine(f.since(song.words[r.start].start - 0.14) / 0.34);
+        let arrived = |r: &Range<usize>| {
+            in_out_sine(f.since(song.words[r.start].start - 0.14) / lerp(0.3, 0.4, hash(r.start, 840)))
+        };
         let open: f32 = rows.iter().map(arrived).sum();
-        let mut y = f.center.y - (open - 1.0) * 0.5 * height - out * em * 0.5;
+        let mut y = f.center.y - (open - 1.0) * 0.5 * height;
+        let half = f.em * 3.2;
+        let old = c.xf;
+        c.xf = old * mood.body(f.center, half * 0.6, f.since(p.start), going);
         for r in &rows {
             let e = fit(f, c.text, r.clone(), em, f.icons, f.size.x * 0.8);
             let (words, full) = row(f, c.text, r.clone(), e, f.icons);
@@ -159,31 +196,34 @@ pub fn visual(f: &Frame, c: &mut Canvas) {
                 let sw = &song.words[w.word];
                 let x = f.since(sw.start - 0.05);
                 let sung = 1.0 - smooth(f.since(sw.end + 0.1) / 0.5);
+                let own = |k: usize| hash(w.word, 841 + k);
                 c.scope(w.word * 2);
                 if let Some((icon, ix)) = w.icon {
                     // The icon is the event: it springs in and stays lively.
-                    let s = spring(x, 260.0, 15.0);
+                    let s = spring(x, lerp(210.0, 300.0, own(0)), lerp(12.0, 17.0, own(1)));
                     let mut pose = Pose::still(Ink::new(f.theme.secondary.mix(f.theme.highlight, 0.35 * sung)));
                     pose.scale = s.max(0.0);
-                    pose.turn = (1.0 - s) * -0.9 + 0.05 * (f.wall as f32 * 2.0 + w.word as f32).sin();
-                    pose.ink.alpha = smooth(x / 0.1) * (1.0 - out);
+                    pose.turn = (1.0 - s) * lerp(-1.2, 1.2, own(2)) + 0.05 * f.wave(2.0, w.word as f32);
+                    pose.stretch = (1.0 - s) * 0.12;
+                    pose.ink.alpha = smooth(x / 0.1);
+                    mood.leave(&mut pose, w.word, (left + ix - f.center.x) / half, going);
                     c.icon(icon, vec2(left + ix, y), ICON * e, &pose);
                 }
                 c.scope(w.word * 2 + 1);
                 let step = stagger(sw, w.shaped.letters.len());
                 let shaped = w.shaped.clone();
-                c.word(&shaped, vec2(left + w.text_x, y + shaped.cap * 0.5 * e), e, |i, _| {
-                    let mut p = pop(x - (i as f64 * step) as f32 - 0.04);
+                let origin = left + w.text_x;
+                c.word(&shaped, vec2(origin, y + shaped.cap * 0.5 * e), e, |i, lx| {
+                    let mut p = mood.enter(w.word, i, x - (i as f64 * step) as f32 - 0.04);
                     p.shift *= 0.6;
-                    p.ink.blur = p.ink.blur * 0.06 * e + out * 0.08 * e;
-                    p.ink.alpha *= 1.0 - out;
-                    p.ink.color = f.theme.lyric;
-                    p.ink.right = f.theme.lyric;
+                    let g = mood.leave(&mut p, w.word * 41 + i, (origin + lx * e - f.center.x) / half, going);
+                    p.ink = p.ink.paint(f.theme.lyric).blur((p.ink.blur * 0.06 + g * 0.05) * e);
                     Some(p)
                 });
             }
             y += height * arrived(r).max(0.02);
         }
+        c.xf = old;
     }
 }
 
@@ -197,31 +237,16 @@ pub fn wall(f: &Frame, c: &mut Canvas) {
     let height = em * 1.24;
     let song = f.song;
     let now = song.line_at(f.t + 0.25).unwrap_or(0);
-    let rows_of = |text: &mut Text, l: usize| -> Vec<Range<usize>> {
-        let words = song.lines[l].words.clone();
-        let mut rows = Vec::new();
-        let (mut from, mut x) = (words.start, 0.0);
-        for i in words.clone() {
-            let w = text.shape(f.font, &song.words[i].text).width * em;
-            if x > 0.0 && x + w > width {
-                rows.push(from..i);
-                from = i;
-                x = 0.0;
-            }
-            x += w + SPACE * em;
-        }
-        rows.push(from..words.end);
-        rows
-    };
     let (lo, hi) = (now.saturating_sub(6), (now + 8).min(song.lines.len()));
-    let rows: Vec<Vec<Range<usize>>> = (lo..hi).map(|l| rows_of(c.text, l)).collect();
+    let rows: Vec<Vec<Range<usize>>> = (lo..hi).map(|l| wrap_rows(f, c.text, l, em, width)).collect();
     let gap = height * 0.34;
     let tall = |l: usize| rows[l - lo].len() as f32 * height + gap;
-    // Glide so the line being sung sits in the middle.
+    // Glide so the line being sung sits in the middle. Some lines are pulled up briskly,
+    // some drift, and in quick songs the wall is still settling from the ones before.
     let mut y = f.center.y - tall(now) * 0.5;
-    if now > lo {
-        let go = in_out(f.since(song.lines[now].start - 0.25) / 0.7);
-        y += (1.0 - go) * (tall(now) + tall(now - 1)) * 0.5;
+    for l in lo.max(now.saturating_sub(3)) + 1..=now {
+        let go = in_out(f.since(song.lines[l].start - 0.25) / lerp(0.6, 0.85, hash(l, 850)));
+        y += (1.0 - go) * (tall(l) + tall(l - 1)) * 0.5;
     }
     for l in lo..now {
         y -= tall(l);
@@ -246,8 +271,10 @@ pub fn wall(f: &Frame, c: &mut Canvas) {
                         let kick = if x > 0.0 { (-x * 7.0).exp() * smooth(x / 0.05) } else { 0.0 };
                         let color = f.theme.secondary.mix(f.theme.lyric, on);
                         let mut p = Pose::still(Ink::new(color).alpha(lerp(0.5, 1.0, on) * edge).weight(on * 0.022 + kick * 0.02));
-                        p.shift.y = -0.06 * kick;
+                        let own = |k: usize| hash(w.word * 41 + i, 851 + k);
+                        p.shift.y = -lerp(0.03, 0.1, own(0)) * kick;
                         p.scale = 1.0 + 0.1 * kick;
+                        p.turn = (own(1) - 0.5) * 0.16 * kick;
                         Some(p)
                     });
                 }
@@ -262,63 +289,83 @@ pub fn wall(f: &Frame, c: &mut Canvas) {
 pub fn slot_machine(f: &Frame, c: &mut Canvas) {
     let song = f.song;
     let Some(now) = song.words.partition_point(|w| w.start - 0.18 <= f.t).checked_sub(1) else { return };
-    let quiet = (f.t - song.words[now].end) as f32;
-    let fade = 1.0 - smooth((quiet - 1.8) / 0.5);
+    let awake = |i: usize| awake(f, i, 0.18, 1.8);
     let em = f.em * 1.3;
     let height = em * 1.12;
     let icon_size = em * 2.3;
-    let left = f.center.x - em * 2.6 + if f.icons { icon_size * 0.55 } else { 0.0 };
+    let left = f.center.x - em * 2.6 + if f.icons { icon_size * 0.6 } else { 0.0 };
     let roll = |i: usize| f.since(song.words[i].start - 0.18);
-    // One turn of a reel: fast, then a clunk into place.
-    let turn_in = |x: f32| spring(x, 210.0, 21.0);
+    // One turn of a reel: fast, then a clunk into place. No two are oiled alike.
+    let turn_in = |i: usize, x: f32| spring(x, lerp(165.0, 250.0, hash(i, 860)), lerp(17.0, 23.0, hash(i, 861)));
+    // How much of a row on the side of a drum faces us: all of it in front, none one row away.
+    let facing = |a: f32, edge: f32| ((a.cos() - edge.cos()) / (1.0 - edge.cos())).max(0.0);
+    const ROW: f32 = 1.15;
     let reel = |c: &mut Canvas, i: usize, d: f32, y: f32, alpha: f32| {
-        // Rows seen on the side of a drum.
-        let a = d * 1.15;
-        if a.abs() > 1.5 || alpha <= 0.0 {
+        let a = d * ROW;
+        if a.abs() > ROW || alpha <= 0.0 {
             return;
         }
         let e = fit(f, c.text, i..i + 1, em, false, em * 5.6);
         let shaped = c.text.shape(f.font, &song.words[i].text);
         let fresh = (-(f.t - song.words[i].start).max(0.0) as f32 * 1.6).exp();
         let color = f.theme.secondary.mix(f.theme.lyric, 0.45 + 0.55 * fresh.max(if i == now { 1.0 } else { 0.0 }));
-        let ink = Ink::new(color).alpha(a.cos().max(0.0).powi(2) * alpha).weight(0.008);
-        let y = y + a.sin() * height * 0.72;
+        let ink = Ink::new(color).alpha(facing(a, ROW) * alpha).weight(0.008);
+        let own = |k: usize| hash(i, 862 + k) - 0.5;
+        // The reel wobbles on its axle while it turns.
+        let pose = Pose { turn: own(0) * 0.12 * d, skew: own(1) * 0.55 * d, ..Pose::still(ink) };
+        let at = y + a.sin() * height * 0.72;
         c.scope(i);
-        c.word(&shaped, vec2(left, y + shaped.cap * 0.5 * e), e, |_, _| Some(Pose { scale: 0.7 + 0.3 * a.cos(), ..Pose::still(ink) }));
+        // Each reel is seen through its own window.
+        c.cut(y - em * 0.61, y + em * 0.61, |c| {
+            c.posed(&pose, vec2(left + shaped.width * e * 0.5, at), e, |c| {
+                c.word(&shaped, vec2(left, at + shaped.cap * 0.5 * e), e, |_, _| Some(Pose { scale: 0.7 + 0.3 * a.cos(), ..Pose::still(ink) }))
+            })
+        });
     };
     let group = now / 3;
     for slot in 0..3 {
         let y = f.center.y + (slot as f32 - 1.0) * height;
         let i = group * 3 + slot;
-        let here = i < song.words.len() && roll(i) > 0.0;
-        let x = if here { roll(i) - 0.0 } else { -1.0 };
-        let s = turn_in(x);
-        if here {
-            reel(c, i, s - 1.0, y, fade);
+        if i < song.words.len() && roll(i) > 0.0 {
+            reel(c, i, turn_in(i, roll(i)) - 1.0, y, awake(i));
         }
         if let Some(prev) = i.checked_sub(3).filter(|p| *p < song.words.len()) {
-            // The old words clear out together as the new group starts.
-            let go = if here { s } else { turn_in(roll(group * 3) - 0.05 * slot as f32) };
-            reel(c, prev, go, y, fade * (1.0 - smooth(go * 1.2 - 0.1)));
+            // The old words clear out together as the new group starts, one reel after another.
+            let go = turn_in(prev, roll(group * 3) - 0.05 * slot as f32);
+            reel(c, prev, go, y, awake(prev) * (1.0 - smooth(go * 1.2 - 0.1)));
         }
     }
     if f.icons {
         let mut have = (0..=now).rev().filter(|&i| song.words[i].icon.is_some());
-        let at = vec2(left - icon_size * 0.62, f.center.y);
+        let at = vec2(left - icon_size * 0.7, f.center.y);
+        // Every clunk makes the picture nod.
+        let nod: f32 = (now.saturating_sub(2)..=now)
+            .map(|k| {
+                let x = f.since(song.words[k].start - 0.02).max(0.0);
+                (-x * 8.0).exp() * (x * 27.0).sin() * (hash(k, 865) - 0.5)
+            })
+            .sum();
+        const FACE: f32 = 1.3;
         let put = |c: &mut Canvas, i: usize, d: f32, alpha: f32| {
-            let a = d * 1.3;
+            let a = d * FACE;
+            if a.abs() > FACE {
+                return;
+            }
             let pose = Pose {
                 scale: 0.6 + 0.4 * a.cos(),
-                ..Pose::still(Ink::new(f.theme.secondary).alpha(a.cos().max(0.0) * alpha * fade))
+                turn: nod * 0.2 + (hash(i, 866) - 0.5) * 0.7 * d,
+                ..Pose::still(Ink::new(f.theme.secondary).alpha(facing(a, FACE) * alpha * awake(i)))
             };
             c.scope(500_000 + i);
-            c.icon(song.words[i].icon.unwrap(), at + vec2(0.0, a.sin() * icon_size * 0.6), icon_size, &pose);
+            c.cut(at.y - icon_size * 0.6, at.y + icon_size * 0.6, |c| {
+                c.icon(song.words[i].icon.unwrap(), at + vec2(0.0, a.sin() * icon_size * 0.6), icon_size, &pose)
+            });
         };
         if let Some(i) = have.next() {
-            let s = turn_in(roll(i));
+            let s = turn_in(i, roll(i));
             put(c, i, s - 1.0, 1.0);
-            if let Some(p) = have.next().filter(|_| s < 0.98) {
-                put(c, p, s, 1.0 - s);
+            if let Some(p) = have.next() {
+                put(c, p, s, (1.0 - s).max(0.0));
             }
         }
     }
@@ -328,12 +375,17 @@ pub fn slot_machine(f: &Frame, c: &mut Canvas) {
 pub fn silk(f: &Frame, c: &mut Canvas) {
     let song = f.song;
     let next = song.phrases.partition_point(|p| p.start - 0.45 <= f.t);
-    for p in &song.phrases[next.saturating_sub(2)..next] {
-        let out = smooth(f.since(p.leave - 0.25) / 0.45);
-        if out >= 1.0 {
+    for id in next.saturating_sub(2)..next {
+        let p = &song.phrases[id];
+        // Slower than the others go.
+        let going = f.since(p.leave - 0.38) * 0.7;
+        if going > GONE {
             continue;
         }
-        let come = smooth(f.since(p.start - 0.45) / 0.5);
+        let mood = Mood::of(id);
+        // The words wait out of focus, but not on top of the ones before them.
+        let free = id.checked_sub(1).map_or(f64::MIN, |k| song.phrases[k].leave - 0.08);
+        let come = smooth(f.since(free.max(p.start - 0.45)) / 0.26);
         let mut em = f.em * 1.05;
         for r in &p.rows {
             em = fit(f, c.text, r.clone(), em, f.icons, f.size.x * 0.84);
@@ -345,27 +397,27 @@ pub fn silk(f: &Frame, c: &mut Canvas) {
             let left = f.center.x - full * 0.5;
             for w in &words {
                 let sw = &song.words[w.word];
+                let own = |k: usize| hash(w.word, 870 + k);
                 let x = f.since(sw.start - 0.12);
-                // A lens hunting: past focus, back, still.
-                let focus = if x <= 0.0 { 1.0 } else { (1.0 - spring(x, 90.0, 11.0)).abs() };
+                // A lens hunting: past focus, back, still. Some words are found sooner than others.
+                let hunt = spring(x, lerp(72.0, 112.0, own(0)), lerp(9.0, 13.0, own(1)));
+                let focus = if x <= 0.0 { 1.0 } else { (1.0 - hunt).abs() };
                 let lit = smooth(x / 0.32);
-                let soft = (focus * 0.3 + out * 0.34) * em;
-                let alpha = lerp(0.2, 1.0, lit) * come * (1.0 - out);
-                let drift = 0.03 * (f.wall as f32 * 0.8 + w.word as f32 * 1.7).sin();
+                let mid = vec2(left + w.x + w.width * 0.5, y);
+                let mut pose = Pose::still(Ink::new(f.theme.secondary.mix(f.theme.lyric, lit)));
+                pose.shift = vec2(0.02 * f.wave(0.53, own(2) * 6.0), 0.03 * f.wave(0.8, w.word as f32 * 1.7));
+                pose.turn = (own(3) - 0.5) * 0.08 * focus;
+                pose.skew = (own(4) - 0.5) * 0.34 * focus;
+                pose.scale = 1.0 + focus * lerp(-0.05, 0.09, own(5));
+                let g = mood.leave(&mut pose, w.word, (mid.x - f.center.x) / (full * 0.5).max(1.0), going);
+                let ink = pose.ink.alpha(lerp(0.2, 1.0, lit) * come).blur((focus * 0.3 + g * 0.34) * em);
                 c.scope(w.word);
-                if let Some((icon, ix)) = w.icon {
-                    let mut pose = Pose::still(Ink::new(f.theme.secondary).alpha(alpha).blur(soft));
-                    pose.shift.y = drift;
-                    pose.scale = 1.0 + focus * 0.12;
-                    c.icon(icon, vec2(left + ix, y), ICON * em, &pose);
-                }
-                let color = f.theme.secondary.mix(f.theme.lyric, lit);
-                let shaped = w.shaped.clone();
-                c.word(&shaped, vec2(left + w.text_x, y + shaped.cap * 0.5 * em), em, |_, _| {
-                    let mut p = Pose::still(Ink::new(color).alpha(alpha).blur(soft));
-                    p.shift.y = drift;
-                    p.scale = 1.0 + focus * 0.05;
-                    Some(p)
+                c.posed(&pose, mid, em, |c| {
+                    if let Some((icon, ix)) = w.icon {
+                        c.icon(icon, vec2(left + ix, y), ICON * em, &Pose::still(ink.paint(f.theme.secondary)));
+                    }
+                    let at = vec2(left + w.text_x, y + w.shaped.cap * 0.5 * em);
+                    c.word(&w.shaped, at, em, |_, _| Some(Pose::still(ink)));
                 });
             }
             y += height;

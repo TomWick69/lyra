@@ -31,7 +31,8 @@ impl Runner {
     }
 }
 
-pub fn draw(c: &mut Canvas, light: &Light, theme: &Theme, run: &Runner, bottom_inset: f32, alpha: f32) {
+/// Runs around the part of the screen from `corner` to `end`.
+pub fn draw(c: &mut Canvas, light: &Light, theme: &Theme, run: &Runner, [corner, end]: [Vec2; 2], alpha: f32) {
     if alpha <= 0.0 {
         return;
     }
@@ -40,7 +41,7 @@ pub fn draw(c: &mut Canvas, light: &Light, theme: &Theme, run: &Runner, bottom_i
         LightColors::One => (light.color_a, light.color_a),
         LightColors::Two => (light.color_a, light.color_b),
     };
-    let size = vec2(c.size.x, c.size.y - if light.avoid_taskbar { bottom_inset } else { 0.0 });
+    let size = end - corner;
     let unit = size.min_element() / 100.0;
     let thick = unit * crate::ease::lerp(0.25, 3.2, light.thickness);
     let glow = unit * light.glow * 7.0;
@@ -63,6 +64,6 @@ pub fn draw(c: &mut Canvas, light: &Light, theme: &Theme, run: &Runner, bottom_i
         (vec2(0.0, reach), vec2(reach, size.y - reach)),
         (vec2(size.x - reach, reach), vec2(size.x, size.y - reach)),
     ] {
-        c.raw(q(lo, hi), lo, hi);
+        c.raw(q(lo, hi), corner + lo, corner + hi);
     }
 }
