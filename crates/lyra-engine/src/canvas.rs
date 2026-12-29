@@ -259,7 +259,7 @@ impl<'a> Canvas<'a> {
 
     /// The same, for a copy that does everything `late` seconds after the word itself.
     pub fn stay_behind(&mut self, word: usize, seconds: f32, late: f64) {
-        let much = self.fidget * (0.85 * smooth((seconds - 0.6) / 1.8) + 0.4 * smooth((seconds - 2.5) / 5.0));
+        let much = self.fidget * (0.85 * smooth((seconds - 0.4) / 1.3) + 0.4 * smooth((seconds - 2.0) / 4.0));
         self.sway = (much > 0.004).then_some((much, word, self.wall - late));
     }
 

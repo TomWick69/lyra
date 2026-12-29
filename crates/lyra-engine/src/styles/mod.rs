@@ -466,7 +466,7 @@ mod tests {
                 still.iter().zip(&moved).map(|(a, b)| a.at.distance(b.at)).fold(0.0, f32::max)
             };
             let em = 1080.0 * 0.115;
-            assert!(most(1.0, 1.35) < 0.01, "{} shakes at once", s.id);
+            assert!(most(1.0, 1.2) < 0.01, "{} shakes at once", s.id);
             let later = (0..12).map(|k| most(0.5, 3.2 + k as f64 * 0.17)).fold(0.0, f32::max);
             if s.fidget == 0.0 {
                 assert_eq!(later, 0.0, "{} should not shake", s.id);

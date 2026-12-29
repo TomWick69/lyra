@@ -58,7 +58,7 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
             switch_row(ui, cx, "Icons", "Small pictures beside the words that have one.", &mut s.icons);
             switch_row(ui, cx, "Motion blur", "Fast letters smear a little, as on film.", &mut s.motion_blur);
             slide_row(ui, "Camera shake", "An unsteady hand, in the styles where the camera moves.", &mut s.shake, 0.0..=1.0, percent);
-            slide_row(ui, "Letter shake", "Words that stay up for long stop standing quite still, in the styles where it suits them.", &mut s.fidget, 0.0..=1.0, percent);
+            slide_row(ui, "Letter shake", "A hint of life in words that stay up long, where it suits the style.", &mut s.fidget, 0.0..=1.0, percent);
             slide_row(ui, "Shadow", "Keeps words readable over bright windows.", &mut s.shadow, 0.0..=1.0, percent);
             slide_row(ui, "Glow", "", &mut s.glow, 0.0..=1.0, percent);
             slide_row(ui, "Opacity", "", &mut s.opacity, 0.1..=1.0, percent);
