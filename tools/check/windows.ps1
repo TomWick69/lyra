@@ -73,9 +73,9 @@ function InFront($a, $b) {
 function Covered($i) { $p = $i.GetPixel([int]($i.Width*0.25), [int]($i.Height*0.8)); return $p.R -lt 170 -or $p.G -lt 170 }
 # How many of a grid of pixels are strongly coloured, as lyrics and light are and
 # a grey window is not.
-function Coloured($i, $x0, $y0, $x1, $y1) {
+function Coloured($i, $x0, $y0, $x1, $y1, $step = 3) {
   $n = 0
-  for ($y = $y0; $y -lt $y1; $y += 3) { for ($x = $x0; $x -lt $x1; $x += 3) {
+  for ($y = $y0; $y -lt $y1; $y += $step) { for ($x = $x0; $x -lt $x1; $x += $step) {
     $p = $i.GetPixel($x, $y); $hi = [Math]::Max($p.R, [Math]::Max($p.G, $p.B)); $lo = [Math]::Min($p.R, [Math]::Min($p.G, $p.B))
     if ($hi - $lo -gt 60) { $n++ } } }
   return $n
@@ -255,15 +255,24 @@ foreach ($k in @('wall', 14), @('wall', 38), @('codestyle', 24)) {
   Stop-Process -Id $music.Id -Force; Start-Sleep 1
   Change { param($s) $s.style = $k[0] }
   $music = Play 'Many Voices' 60 $k[1]
+  $timer.Restart()
   $a = Start-Process $lyra -ArgumentList '--tray' -PassThru
-  Start-Sleep 6
+  $seen = 0
+  while (-not $seen -and $timer.ElapsedMilliseconds -lt 20000) {
+    Start-Sleep -Milliseconds 100
+    $i = Shot "9-voices-$($k[0])-$($k[1])"
+    if ((Coloured $i ($w*0.15) ($h*0.1) ($w*0.85) ($h*0.9) 12) -gt 60) { $seen = $timer.ElapsedMilliseconds }
+    $i.Dispose()
+  }
+  "from start to many scripts: $seen ms"
+  if ($timer.ElapsedMilliseconds -lt 6000) { Start-Sleep -Milliseconds (6000 - $timer.ElapsedMilliseconds) }
   $i = Shot "9-voices-$($k[0])-$($k[1])"
-  Check "many scripts, $($k[0]) at $($k[1]) s" ((Coloured $i ($w*0.15) ($h*0.1) ($w*0.85) ($h*0.9)) -gt 1000)
+  Check "many scripts, $($k[0]) at $($k[1]) s" ($seen -and $seen -lt 6000 -and (Coloured $i ($w*0.15) ($h*0.1) ($w*0.85) ($h*0.9)) -gt 1000)
   Stop-Process -Id $a.Id -Force
 }
 
 Stop-Process -Id $music.Id, $under.Id -Force -ErrorAction SilentlyContinue
-if ($Inline) {
+if ($Inline -or $failed) {
   foreach ($f in Get-ChildItem $Out/*.png) {
     $i = [System.Drawing.Image]::FromFile($f.FullName)
     $s = New-Object System.Drawing.Bitmap 960, ([int](960 * $i.Height / $i.Width))
