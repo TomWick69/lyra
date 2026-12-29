@@ -3,11 +3,12 @@
 use crate::audio::Beat;
 use crate::lyrics::{Found, Outcome, Store};
 use crate::player::{Event, Kind, Playing};
-use lyra_core::chain::Turns;
-use lyra_core::settings::Backdrop;
-use lyra_core::{demo, PlaybackClock, Settings, Song, Theme, Track};
+use lyra_core::chain::{Change, Turns};
+use lyra_core::settings::{Backdrop, Pick, Within};
+use lyra_core::{demo, Facts, PlaybackClock, Settings, Song, Theme, Track, Vibe};
+use lyra_engine::edit::{self, Brief, Edit};
 use lyra_engine::gpu::{self, Picture};
-use lyra_engine::STYLES;
+use lyra_engine::{styles, STYLES};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -46,6 +47,8 @@ pub enum Reply {
     /// For which look-up they are, the last being the one that counts.
     Lyrics(u64, Outcome),
     Results(u64, Result<Vec<Found>, String>),
+    /// What is known about a song.
+    About(String, Facts),
     /// The song it is for, which one it was, and its pixels and colours.
     Cover(String, u64, Option<(Vec<u8>, Theme)>),
     /// The listener's own picture, by its path.
@@ -64,6 +67,19 @@ const RETRY: [u64; 2] = [15, 240];
 const SETTLING: Duration = Duration::from_secs(6);
 /// What did not last this long was skipped, or half a change, and no reason for another style.
 const HEARD: Duration = Duration::from_secs(2);
+/// How long to wait for word of what kind of song it is before a style is picked without it.
+const CURIOUS: Duration = Duration::from_secs(4);
+
+/// What an edit was planned from.
+#[derive(Default)]
+struct Plan {
+    round: usize,
+    song: u64,
+    facts: Option<Facts>,
+    style: String,
+    within: Within,
+    list: Vec<String>,
+}
 
 pub struct Model {
     pub settings: Settings,
@@ -79,6 +95,15 @@ pub struct Model {
     /// The last song from a player, and since when.
     heard: Option<(String, Instant)>,
     turns: Turns,
+    /// Another number whenever a song begins, so that no two edits of one are alike.
+    pub round: usize,
+    /// The song is to have the style that suits it, and has been waiting for it since then.
+    fitting: Option<Instant>,
+    facts: Option<Facts>,
+    pub vibe: Vibe,
+    /// Which style plays which part of the song.
+    pub edit: Arc<Edit>,
+    plan: Plan,
     pub key: String,
     pub track: Track,
     /// Title and artist of the song before, and when it gave way to this one.
@@ -134,6 +159,7 @@ impl Model {
         let settings = Settings::load(&dir.join("settings.json"));
         let (reply_tx, reply_rx) = channel();
         let now = Instant::now();
+        let luck = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
         Model {
             store: Arc::new(Store::new(&dir)),
             settings,
@@ -144,7 +170,13 @@ impl Model {
             demo_from: now,
             demo_rounds: 0,
             heard: None,
-            turns: Turns::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)),
+            turns: Turns::new(luck),
+            round: (luck % 1_000_003) as usize,
+            fitting: None,
+            facts: None,
+            vibe: Vibe::default(),
+            edit: Default::default(),
+            plan: Plan::default(),
             key: String::new(),
             track: Track::default(),
             before: Default::default(),
@@ -272,6 +304,8 @@ impl Model {
         let old = std::mem::replace(&mut self.track, track);
         self.before = (old.title, old.artist);
         self.track_at = Instant::now();
+        self.round += 1;
+        self.facts = None;
     }
 
     fn set_song(&mut self, song: Song) {
@@ -286,6 +320,7 @@ impl Model {
         self.key = "demo".into();
         let song = Song::new(&self.track, &demo::lyrics());
         self.set_song(song);
+        self.facts = Some(demo::facts());
         self.state = LyricState::Ready("Built-in demo".into(), true);
         self.settle();
         let cover = demo::cover(gpu::COVER as usize);
@@ -303,17 +338,67 @@ impl Model {
         let rounds = (now.saturating_duration_since(self.demo_from).as_secs_f64() / demo::LENGTH) as u64;
         if self.demo && rounds > self.demo_rounds {
             self.demo_rounds = rounds;
+            self.round += 1;
             self.change_style();
         }
     }
 
     /// Another song: another style, if that is what the listener wants.
     fn change_style(&mut self) {
+        if self.settings.chain.change == Change::Fit {
+            self.fitting = Some(Instant::now());
+        }
         let all: Vec<&str> = STYLES.iter().map(|s| s.id).collect();
         if let Some(next) = self.turns.next(&self.settings.chain, &all, &self.settings.style) {
             self.settings.style = next;
             self.touch();
         }
+    }
+
+    /// Picks the style that suits the song, as soon as there is something to go by.
+    fn fit(&mut self, now: Instant) {
+        let Some(since) = self.fitting else { return };
+        let late = now.saturating_duration_since(since) > CURIOUS;
+        let enough = !self.song.words.is_empty() && (late || !self.settings.word_sources || self.facts.is_some());
+        if self.settings.chain.change != Change::Fit {
+            self.fitting = None;
+        } else if enough {
+            self.fitting = None;
+            let vibe = Vibe::of(&self.song, self.facts.as_ref());
+            let style = edit::fitting(&vibe, styles::index(&self.settings.style), self.round);
+            self.settings.style = STYLES[style].id.into();
+            self.touch();
+        }
+    }
+
+    /// Plans which style plays which part of the song, whenever anything has changed that this
+    /// depends on. What has been played stays as it was, unless another style was picked.
+    pub fn plan(&mut self, now: Instant) {
+        self.fit(now);
+        let (s, p) = (&self.settings, &self.plan);
+        let listed = s.within.on && s.within.pick == Pick::Listed;
+        let (playing, same_style) = (p.round == self.round, p.style == s.style);
+        if playing && same_style && p.song == self.song_id && p.within == s.within && p.facts == self.facts && (!listed || p.list == s.chain.styles) {
+            return;
+        }
+        self.vibe = Vibe::of(&self.song, self.facts.as_ref());
+        let list = if listed { edit::numbers(&s.chain.styles) } else { Vec::new() };
+        let brief = Brief { song: &self.song, vibe: &self.vibe, within: &s.within, home: styles::index(&s.style), list: &list, seed: self.round };
+        let old = playing.then(|| (&*self.edit, self.lyric_time(now)));
+        self.edit = Arc::new(Edit::plan(&brief, old, playing && !same_style));
+        self.plan = Plan {
+            round: self.round,
+            song: self.song_id,
+            facts: self.facts.clone(),
+            style: s.style.clone(),
+            within: s.within.clone(),
+            list: s.chain.styles.clone(),
+        };
+    }
+
+    /// The style that is on the screen at the moment, which need not be the one that is set.
+    pub fn style_now(&self, now: Instant) -> usize {
+        self.edit.style(self.lyric_time(now)).unwrap_or_else(|| styles::index(&self.settings.style))
     }
 
     pub fn stop_demo(&mut self) {
@@ -363,7 +448,10 @@ impl Model {
                 let key = p.track.key();
                 if key != self.key {
                     if self.heard.as_ref().is_none_or(|h| h.0 != key) {
-                        if self.heard.replace((key.clone(), now)).is_some_and(|h| now.saturating_duration_since(h.1) > HEARD) {
+                        let long = |since: Instant| now.saturating_duration_since(since) > HEARD;
+                        // Every song has a style that suits it, however short the last one was.
+                        let fits = self.settings.chain.change == Change::Fit;
+                        if self.heard.replace((key.clone(), now)).is_some_and(|h| fits || long(h.1)) {
                             self.change_style();
                         }
                     }
@@ -387,6 +475,7 @@ impl Model {
                     if near_end && p.playing && p.position < 2.5 && self.heard.as_ref().is_some_and(|h| now.saturating_duration_since(h.1) > SETTLING) {
                         // Heard from now on, should another title still be on its way.
                         self.heard = Some((key, now));
+                        self.round += 1;
                         self.change_style();
                     }
                     self.clock.report(p.position, p.at, p.playing, now);
@@ -424,6 +513,7 @@ impl Model {
             // Not a third time before the second has been answered.
             self.retry = Some((at + Duration::from_secs(wait + 60), wait));
             self.ask();
+            self.ask_about();
         }
         self.want_picture();
     }
@@ -478,6 +568,14 @@ impl Model {
         self.state = LyricState::Looking;
         self.settle();
         self.ask();
+        self.ask_about();
+    }
+
+    /// The same, as if nothing had ever been found for it.
+    pub fn look_again(&mut self) {
+        self.store.forget(&self.track);
+        self.facts = None;
+        self.look_up();
     }
 
     /// What the song has now is what counts: nothing that is still being looked for.
@@ -497,6 +595,22 @@ impl Model {
                 wake();
             };
             send(store.find(&track, words, |l| send(Outcome::Found(l)), || look.load(Ordering::Relaxed) == n));
+        });
+    }
+
+    /// Finds out what kind of song it is, in the background.
+    fn ask_about(&self) {
+        if self.facts.is_some() || !self.settings.word_sources {
+            return;
+        }
+        let (track, store, look) = (self.track.clone(), self.store.clone(), self.look.clone());
+        let (key, n) = (self.key.clone(), look.load(Ordering::Relaxed));
+        let (tx, wake) = (self.reply_tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            if let Some(facts) = store.about(&track, || look.load(Ordering::Relaxed) == n) {
+                let _ = tx.send(Reply::About(key, facts));
+                wake();
+            }
         });
     }
 
@@ -590,6 +704,11 @@ impl Model {
                     }
                 }
                 Reply::Lyrics(..) => {}
+                Reply::About(key, facts) => {
+                    if key == self.key && !self.demo {
+                        self.facts = Some(facts);
+                    }
+                }
                 Reply::Cover(key, n, cover) => {
                     // The last one asked for is the one to keep.
                     if n < self.asked {
@@ -629,7 +748,7 @@ mod tests {
 
     fn model() -> Model {
         let dir = std::env::temp_dir().join(format!("lyra-model-{}-{:?}", std::process::id(), std::thread::current().id()));
-        let store = Store { web: None, ..Store::new(&dir) };
+        let store = Store { web: None, known: None, ..Store::new(&dir) };
         Model { store: Arc::new(store), ..Model::new(dir, Arc::new(|| {})) }
     }
 
@@ -697,6 +816,74 @@ mod tests {
             m.follow_demo(now + Duration::from_secs_f64(demo::LENGTH + 1.0));
         }
         assert_eq!(m.settings.style, "wall");
+    }
+
+    #[test]
+    fn the_style_changes_within_the_song() {
+        let mut m = model();
+        m.start_demo();
+        let from = Instant::now();
+        let at = |s: f64| from + Duration::from_secs_f64(s);
+        m.plan(from);
+        let ids = |m: &Model| m.edit.styles().map(|s| STYLES[s].id).collect::<Vec<_>>();
+        let first = ids(&m);
+        assert!(first.len() == 4 && first[0] == "butter", "{first:?}");
+        assert!(m.vibe.words().starts_with("Indie"));
+        assert_ne!(m.style_now(at(5.0)), m.style_now(at(15.0)));
+        // As long as nothing changes, it is the same one.
+        let edit = m.edit.clone();
+        m.plan(at(5.0));
+        assert!(Arc::ptr_eq(&m.edit, &edit));
+        // One picked by hand is there at once, and what has been played stays.
+        m.settings.style = "neon".into();
+        m.plan(at(15.0));
+        assert_eq!(ids(&m)[..2], ["butter", "neon"]);
+        // One style for all of it.
+        m.settings.within.on = false;
+        m.plan(at(15.0));
+        assert_eq!(ids(&m), ["neon"]);
+        // The next time round is another edit, and it opens with the one that is set.
+        m.settings.within.on = true;
+        let round = m.round;
+        m.follow_demo(at(demo::LENGTH + 1.0));
+        m.plan(at(demo::LENGTH + 1.0));
+        assert!(m.round > round && ids(&m)[0] == "neon" && ids(&m).len() == 4);
+    }
+
+    #[test]
+    fn a_song_gets_the_style_that_suits_it() {
+        let mut m = model();
+        m.settings.chain.change = Change::Fit;
+        let play = |m: &mut Model, title: &str| m.on_player(Event::Playing(Some(playing(title, 1.0, true))));
+        let lyrics = |m: &mut Model| m.reply_tx.send(Reply::Lyrics(m.look.load(Ordering::Relaxed), Outcome::Found(demo::lyrics()))).unwrap();
+        play(&mut m, "One");
+        play(&mut m, "Two");
+        let (now, key) = (Instant::now(), m.key.clone());
+        lyrics(&mut m);
+        m.on_replies();
+        m.plan(now);
+        assert_eq!(m.settings.style, "butter", "word of what kind of song it is may still come");
+        let facts = Facts { genres: vec!["Metal".into()], moods: vec![], bpm: Some(180.0) };
+        m.reply_tx.send(Reply::About("another song".into(), Facts::default())).unwrap();
+        m.on_replies();
+        assert!(m.facts.is_none());
+        m.reply_tx.send(Reply::About(key, facts)).unwrap();
+        m.on_replies();
+        m.plan(now);
+        let style = STYLES.iter().find(|s| s.id == m.settings.style).unwrap();
+        assert!(style.id != "butter" && style.feel.0 > 0.6, "{}", style.id);
+        assert_eq!(m.edit.shots[0].style, styles::index(style.id));
+        assert!(m.vibe.words().starts_with("Metal") && m.unsaved());
+        // Without word of it, the lyrics have to do.
+        play(&mut m, "Three");
+        assert!(m.facts.is_none());
+        lyrics(&mut m);
+        m.on_replies();
+        let last = m.settings.style.clone();
+        m.plan(now);
+        assert_eq!(m.settings.style, last);
+        m.plan(now + CURIOUS * 2);
+        assert_ne!(m.settings.style, last);
     }
 
     /// Players seldom tell of the new title and the new position in one breath.

@@ -635,7 +635,7 @@ pub fn reveal(f: &Frame, c: &mut Canvas) {
     let thin = (f.em * 0.012).max(1.0);
     c.scope(670_000);
     c.line(vec2(a, y), vec2(b, y), thin, f.theme.secondary.a(0.55));
-    let through = (f.t / song.end().max(1.0)).clamp(0.0, 1.0) as f32;
+    let through = (f.t / song.finale().max(1.0)).clamp(0.0, 1.0) as f32;
     c.line(vec2(a, y), vec2((left + room * through).clamp(a, b), y), thin * 2.0, f.theme.lyric.a(0.95));
     let small = f.em * 0.27;
     let medium = c.text.font("sans-medium");

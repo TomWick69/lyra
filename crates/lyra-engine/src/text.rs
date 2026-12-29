@@ -513,6 +513,15 @@ impl Text {
         self.draw_ahead(want);
     }
 
+    /// The same for a part of it that has a typeface of its own.
+    pub fn warm_part(&mut self, part: &lyra_core::Song, font: FontId) {
+        let mut want = HashSet::new();
+        for w in &part.words {
+            self.shapes_in(font, &w.text, &mut want);
+        }
+        self.draw_ahead(want);
+    }
+
     /// The same for text that has nothing to do with the song.
     pub fn warm_text(&mut self, font: FontId, text: &str) {
         let mut want = HashSet::new();

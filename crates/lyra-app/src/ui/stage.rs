@@ -6,9 +6,9 @@ use lyra_engine::stage;
 
 pub fn page(ui: &mut Eui, cx: &mut Cx) {
     let mut look = cx.look();
-    look.position = stage::place(&cx.model.settings);
+    look = look.on_stage(&cx.model.settings.stage);
     let light = cx.model.settings.light.on;
-    let v = Preview { look, words: true, light, behind: Backing::Stage };
+    let v = Preview { look, words: true, edit: true, light, behind: Backing::Stage };
     let about = "Like a lock screen for your music: the time, the light and the lyrics, over everything.";
     look::pinned(ui, cx, "Stage", about, v, |ui, cx| {
         let skin = cx.skin;

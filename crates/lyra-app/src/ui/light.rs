@@ -4,7 +4,7 @@ use super::*;
 use lyra_core::settings::{LightColors, LightMotion, Taskbar};
 
 pub fn page(ui: &mut Eui, cx: &mut Cx) {
-    let v = Preview { look: cx.look(), words: false, light: true, behind: Backing::Desktop(0.07) };
+    let v = Preview { look: cx.look(), words: false, edit: false, light: true, behind: Backing::Desktop(0.07) };
     let about = "A band of light that runs around your screen while music plays. Clicks go through it.";
     look::pinned(ui, cx, "Edge light", about, v, |ui, cx| {
         let skin = cx.skin;

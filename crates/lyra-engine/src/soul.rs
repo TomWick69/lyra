@@ -3,9 +3,10 @@
 //! still plays the same way every time.
 
 use crate::canvas::{Ink, Pose};
+use crate::cut::{turned, Carry};
 use crate::ease::*;
 use crate::frame::Frame;
-use glam::{vec2, Affine2, Vec2};
+use glam::{vec2, Affine2, Mat3, Vec2};
 use lyra_core::Rgb;
 use std::f32::consts::TAU;
 
@@ -228,6 +229,70 @@ pub fn handheld(f: &Frame, amount: f32) -> Affine2 {
     }
     let mid = f.size * 0.5;
     Affine2::from_translation(mid + shift * f.em * amount) * Affine2::from_angle(turn * amount) * Affine2::from_translation(-mid)
+}
+
+/// Where the camera stands: how close, as a logarithm, how far across and down in shares of the
+/// screen, and in radians its roll, and how far it looks from the side and from below.
+type View = [f32; 6];
+
+fn mix(a: View, b: View, t: f32) -> View {
+    std::array::from_fn(|k| lerp(a[k], b[k], t))
+}
+
+/// How phrase `i` is framed when it is `through` from 0, when it begins, to 1, when it goes.
+fn framing(i: usize, through: f32) -> View {
+    let r = |k: usize| hash(i, 770 + k);
+    let side = if r(0) < 0.5 { -1.0 } else { 1.0 };
+    // Two phrases in a row are never framed alike.
+    let (a, b): (View, View) = match (i * 2 + (r(1) < 0.5) as usize) % 5 {
+        // It closes in,
+        0 => ([-0.1, 0.0, 0.0, 0.0, 0.07 * side, 0.0], [0.13, 0.0, 0.0, 0.0, -0.03 * side, 0.0]),
+        // or pulls back.
+        1 => ([0.17, 0.0, 0.0, 0.0, 0.0, 0.1], [-0.06, 0.0, 0.0, 0.0, 0.04 * side, -0.02]),
+        // It goes past,
+        2 => ([0.02, 0.035 * side, 0.0, 0.0, 0.2 * side, 0.0], [0.09, -0.035 * side, 0.0, 0.0, -0.17 * side, 0.0]),
+        // or round to one side,
+        3 => ([-0.05, 0.0, 0.0, 0.0, 0.32 * side, 0.03], [0.11, 0.0, 0.0, 0.0, -0.06 * side, -0.04]),
+        // or looks up, or down.
+        _ => ([-0.05, 0.0, 0.03 * side, 0.0, 0.0, 0.32 * side], [0.12, 0.0, -0.012 * side, 0.0, 0.0, -0.05 * side]),
+    };
+    let mut v = mix(a, b, through);
+    v[3] = lerp((r(2) - 0.5) * 0.09, (r(3) - 0.5) * 0.035, through);
+    v
+}
+
+/// The camera of an edit: it frames every phrase in its own way, never quite rests, and closes
+/// in on the words that count. It does more where more is going on.
+pub fn rig(f: &Frame, amount: f32) -> Carry {
+    let phrases = &f.song.phrases;
+    let now = phrases.partition_point(|p| p.start - 0.12 <= f.t).max(1) - 1;
+    let Some(p) = phrases.get(now) else { return Carry::NONE };
+    let much = amount * lerp(0.72, 1.3, f.level);
+    let settle = lerp(0.75, 0.38, f.level);
+    let come = |k: usize| if k == 0 { 1.0 } else { in_out(f.since(phrases[k].start - 0.12) / settle) };
+    let view = |k: usize| {
+        let x = f.since(phrases[k].start) / ((phrases[k].leave - phrases[k].start) as f32 + 0.5).clamp(1.6, 6.0);
+        // Afterwards it goes on, ever more slowly.
+        framing(k, if x < 1.0 { x.max(-0.2) } else { 2.0 - 1.0 / x })
+    };
+    // It may still be on its way from the phrase before, or even from the one before that.
+    let first = (0..=now).rev().take(5).find(|k| come(*k) >= 1.0).unwrap_or(now.saturating_sub(4));
+    let mut v = (first + 1..=now).fold(view(first), |v, k| mix(v, view(k), come(k)));
+    let kick = |x: f32, long: f32| smooth(x / 0.1) * (-(x - 0.1).max(0.0) * long).exp();
+    for i in p.words().start.saturating_sub(3)..p.words().end {
+        let w = &f.song.words[i];
+        let x = f.since(w.start - 0.03);
+        if x > 0.0 && x < 2.5 {
+            v[0] += if w.emphasis { 0.08 * kick(x, 3.2) } else { 0.02 * f.level * kick(x, 7.0) };
+        }
+    }
+    v[0] += 0.008 * f.wave(0.37, 0.0) + 0.02 * f.beat;
+    // Whatever comes together, nothing leaves the screen.
+    let close = 0.26 * (v[0] * much / 0.26).tanh();
+    let shift = vec2(v[1], v[2]) * much * f.size;
+    let [roll, yaw, pitch] = [v[3], v[4], v[5]].map(|a| 0.55 * (a * much / 0.55).tanh());
+    let flat = Affine2::from_scale_angle_translation(Vec2::splat(close.exp()), roll, f.center + shift);
+    Carry::new(Mat3::from(flat * Affine2::from_translation(-f.center)) * turned(f.center, yaw, pitch, 0.0, f.size.y))
 }
 
 #[cfg(test)]

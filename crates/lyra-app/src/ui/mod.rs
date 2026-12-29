@@ -15,12 +15,13 @@ use crate::system;
 use crate::tray::{spell, Act};
 use egui::{pos2, vec2, Color32, FontData, FontDefinitions, FontFamily, FontId, Rect, Sense, Ui as Eui};
 use kit::*;
-use lyra_core::settings::{Backdrop, Taskbar};
-use lyra_core::{Rgb, Song, Theme};
+use lyra_core::settings::{Backdrop, Taskbar, Within};
+use lyra_core::{Rgb, Song, Theme, Vibe};
 use lyra_engine::canvas::Canvas;
-use lyra_engine::frame::{Moment, Scenery};
+use lyra_engine::edit::{self, Brief};
+use lyra_engine::frame::{Moment, Reel, Scenery};
 use lyra_engine::light::Runner;
-use lyra_engine::{Director, Look, Quad, Text};
+use lyra_engine::{Director, Edit, Look, Quad, Text};
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -72,6 +73,8 @@ pub struct Memory {
     pub seeking: Option<f64>,
     pub seek_sent: Option<(f64, Instant)>,
     pub saver_on: Option<bool>,
+    /// The demo song's edit, and the settings it was made with.
+    demo_edit: Option<((String, Within, Vec<String>), Arc<Edit>)>,
 }
 
 pub struct Ui {
@@ -175,6 +178,7 @@ impl Ui {
                 seeking: None,
                 seek_sent: None,
                 saver_on: None,
+                demo_edit: None,
             },
             scripts: Vec::new(),
             visible: false,
@@ -540,6 +544,8 @@ impl egui_wgpu::CallbackTrait for Scene {
 pub struct Preview {
     pub look: Look,
     pub words: bool,
+    /// With other styles within the song, if that is set, and not only the one in `look`.
+    pub edit: bool,
     pub light: bool,
     pub behind: Backing,
 }
@@ -561,6 +567,20 @@ impl Cx<'_> {
 
     pub fn send(&self, c: Command) {
         let _ = self.commands.send(c);
+    }
+
+    pub fn can_seek(&self) -> bool {
+        self.model.duration() > 1.0 && (self.model.demo || self.model.playing.as_ref().is_some_and(|p| p.can_seek))
+    }
+
+    /// Goes to another place in the song.
+    pub fn seek(&mut self, to: f64) {
+        if self.model.demo {
+            self.model.seek_demo(to);
+        } else {
+            self.send(Command::Seek(to));
+            self.mem.seek_sent = Some((to, self.now));
+        }
     }
 
     pub fn look(&self) -> Look {
@@ -587,6 +607,21 @@ impl Cx<'_> {
         ui.painter().with_clip_rect(clip).add(egui_wgpu::Callback::new_paint_callback(rect, scene));
     }
 
+    /// The demo song, cut the way any song would be with these settings.
+    fn demo_edit(&mut self) -> Arc<Edit> {
+        let s = &self.model.settings;
+        let key = (s.style.clone(), s.within.clone(), s.chain.styles.clone());
+        if let Some((_, e)) = self.mem.demo_edit.as_ref().filter(|(k, _)| *k == key) {
+            return e.clone();
+        }
+        let vibe = Vibe::of(self.demo, Some(&lyra_core::demo::facts()));
+        let list = edit::numbers(&s.chain.styles);
+        let home = lyra_engine::styles::index(&s.style);
+        let made = Arc::new(Edit::plan(&Brief { song: self.demo, vibe: &vibe, within: &s.within, home, list: &list, seed: 1 }, None, false));
+        self.mem.demo_edit = Some((key, made.clone()));
+        made
+    }
+
     /// The demo song's time in previews: skips its quiet opening.
     pub fn demo_time(&self) -> f64 {
         4.0 + self.wall % 38.0
@@ -594,11 +629,12 @@ impl Cx<'_> {
 
     /// A live, small version of what the screen will look like.
     pub fn preview(&mut self, ui: &Eui, rect: Rect, radius: f32, v: Preview) {
-        let m = &*self.model;
-        let cover = m.cover_theme(self.now);
         let staged = matches!(v.behind, Backing::Stage);
         // The stage is shown with the song that is on, everything else with the demo.
-        let real = staged && !m.demo && m.is_playing() && !m.song.words.is_empty();
+        let real = staged && !self.model.demo && self.model.is_playing() && !self.model.song.words.is_empty();
+        let edit = v.edit.then(|| if real { self.model.edit.clone() } else { self.demo_edit() });
+        let m = &*self.model;
+        let cover = m.cover_theme(self.now);
         let (song, t) = if real { (m.song.clone(), m.lyric_time(self.now) + 0.016) } else { (self.demo.clone(), self.demo_time()) };
         let wall = self.wall;
         let settings = m.settings.clone();
@@ -627,6 +663,7 @@ impl Cx<'_> {
             paused: 0.0,
         };
         let art = if settings.stage.backdrop == Backdrop::Picture { m.has_picture as u8 as f32 } else { 1.0 };
+        let styles = edit.as_ref().and_then(|e| e.change(t)).unwrap_or((v.look.style, v.look.style, 1.0));
         let hover = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p));
         let ppp = ui.ctx().pixels_per_point();
         self.scene(ui, rect, |text, size| {
@@ -640,6 +677,7 @@ impl Cx<'_> {
                     wall,
                     age,
                     art,
+                    styles,
                     song: Some(playing),
                     hint: "",
                 }),
@@ -659,7 +697,10 @@ impl Cx<'_> {
                     clock: time.short(),
                     floor: 0.0,
                 };
-                quads.extend(Director::draw(text, &song, &v.look, &moment, 1.0));
+                quads.extend(match &edit {
+                    Some(edit) => Director::film(text, &[Reel { edit, t, cut: None }], &v.look, &moment, 1.0),
+                    None => Director::draw(text, &song, &v.look, &moment, 1.0),
+                });
             }
             if v.light {
                 let bar = if staged { None } else { Some(light.taskbar) };

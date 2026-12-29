@@ -208,6 +208,8 @@ pub struct Canvas<'a> {
     sway: Option<(f32, usize, f64)>,
     /// Only notes where things are, for motion blur.
     ghost: bool,
+    /// How far beyond the screen things are drawn, for a camera that will find them there.
+    pub(crate) margin: f32,
 }
 
 impl<'a> Canvas<'a> {
@@ -232,6 +234,7 @@ impl<'a> Canvas<'a> {
             wall: 0.0,
             sway: None,
             ghost: false,
+            margin: 0.0,
         }
     }
 
@@ -361,7 +364,7 @@ impl<'a> Canvas<'a> {
             p[3] = cut;
         }
         // With room for blur.
-        let m = self.size.y * 0.1;
+        let m = self.size.y * 0.1 + self.margin;
         if hi.x < -m || hi.y < -m || lo.x > self.size.x + m || lo.y > self.size.y + m {
             return;
         }
@@ -369,11 +372,11 @@ impl<'a> Canvas<'a> {
     }
 
     /// Remembers a shape for motion blur: its name, a point that moves with it, and its quads.
-    fn note(&mut self, key: u64, first: usize, middle: Vec2) {
+    fn note(&mut self, key: u64, first: usize, middle: Vec2, letter: bool) {
         let n = self.quads.len() - first;
         if n > 0 || self.ghost {
             let p = self.project(middle);
-            self.drew.push(Drew { key, first: first as u32, n: n as u32, at: vec2(p[0], p[1]) });
+            self.drew.push(Drew { key, first: first as u32, n: n as u32, at: vec2(p[0], p[1]), letter });
         }
     }
 
@@ -386,7 +389,7 @@ impl<'a> Canvas<'a> {
             return;
         }
         if self.ghost {
-            return self.note(key, 0, pivot + pose.shift * em);
+            return self.note(key, 0, pivot + pose.shift * em, true);
         }
         let Some(e) = self.text.entry(shape) else { return };
         let xf = pose.about(pivot, em);
@@ -396,7 +399,7 @@ impl<'a> Canvas<'a> {
         }
         let first = self.quads.len();
         self.glyph_quads(&e, at, em, &xf, &pose.ink, alpha, false);
-        self.note(key, first, pivot + pose.shift * em);
+        self.note(key, first, pivot + pose.shift * em, true);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -517,7 +520,7 @@ impl<'a> Canvas<'a> {
             return;
         }
         if self.ghost {
-            return self.note(key, 0, center);
+            return self.note(key, 0, center, false);
         }
         let pad = look.feather + look.blur * 1.6 + 1.5;
         let out = half + Vec2::splat(pad);
@@ -540,7 +543,7 @@ impl<'a> Canvas<'a> {
         };
         let first = self.quads.len();
         self.push(self.corners(center - u - v, u * 2.0, v * 2.0), q);
-        self.note(key, first, center);
+        self.note(key, first, center, false);
     }
 
     /// Inside [`in_space`](Self::in_space): a box standing on the ground. `foot` goes clockwise
@@ -552,7 +555,7 @@ impl<'a> Canvas<'a> {
             return;
         }
         if self.ghost {
-            return self.note(key, 0, middle);
+            return self.note(key, 0, middle, false);
         }
         let first = self.quads.len();
         let low = foot.map(|p| self.project(p));
@@ -568,7 +571,7 @@ impl<'a> Canvas<'a> {
             }
         }
         self.face(high, roof, 1.0);
-        self.note(key, first, middle);
+        self.note(key, first, middle, false);
     }
 
     /// One side of a box, already projected; `foot` darkens its lower edge.
@@ -632,7 +635,7 @@ impl<'a> Canvas<'a> {
         }
         let middle = a.lerp(by, 0.5).lerp(by.lerp(b, 0.5), 0.5);
         if self.ghost {
-            return self.note(key, 0, middle);
+            return self.note(key, 0, middle, false);
         }
         // In a frame where it starts at the origin and ends on the x axis.
         let u = (b - a).normalize_or(Vec2::X);
@@ -654,7 +657,7 @@ impl<'a> Canvas<'a> {
         };
         let first = self.quads.len();
         self.push(self.corners(a + u * lo.x + v * lo.y, u * (hi.x - lo.x), v * (hi.y - lo.y)), q);
-        self.note(key, first, middle);
+        self.note(key, first, middle, false);
     }
 
     /// The album cover.
@@ -717,6 +720,8 @@ pub(crate) struct Drew {
     pub first: u32,
     pub n: u32,
     pub at: Vec2,
+    /// A letter or an icon.
+    pub letter: bool,
 }
 
 pub struct Drawn {
@@ -798,7 +803,7 @@ impl Drawn {
 }
 
 /// Makes a quad big enough to hold its own smear.
-fn grow(q: &mut Quad, across: Vec2, down: Vec2, m: Vec2) {
+pub(crate) fn grow(q: &mut Quad, across: Vec2, down: Vec2, m: Vec2) {
     let part = |axis: Vec2| (m.dot(axis).abs() + 1.0) / axis.length_squared().max(1.0);
     let (fx, fy) = (part(across), part(down));
     let signs = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];

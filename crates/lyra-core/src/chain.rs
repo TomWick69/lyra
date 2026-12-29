@@ -10,6 +10,8 @@ pub enum Change {
     InOrder,
     /// Any of the list, or any at all if there are not two in it.
     Random,
+    /// The one that suits the song best, which is for somebody else to say.
+    Fit,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,7 +70,7 @@ impl Turns {
         // One from a newer version, perhaps.
         let listed: Vec<&str> = chain.styles.iter().map(String::as_str).filter(|s| all.contains(s)).collect();
         let next = match chain.change {
-            Change::Never => return None,
+            Change::Never | Change::Fit => return None,
             Change::InOrder => {
                 let at = |id: &str| listed.iter().position(|s| *s == id);
                 // Picked by hand from outside the list: afterwards it goes on where it was.

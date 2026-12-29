@@ -55,9 +55,28 @@ pub fn spring(x: f32, stiffness: f32, damping: f32) -> f32 {
     1.0 - (-z * w * x).exp() * ((wd * x).cos() + z * w / wd * (wd * x).sin())
 }
 
+thread_local! {
+    static LUCK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Until it is dropped, [`hash`] gives other numbers, though always the same for the same luck.
+pub struct Luck(u64);
+
+impl Luck {
+    pub fn new(luck: usize) -> Luck {
+        Luck(LUCK.replace((luck as u64).wrapping_mul(0x2545_f491_4f6c_dd1d)))
+    }
+}
+
+impl Drop for Luck {
+    fn drop(&mut self) {
+        LUCK.set(self.0);
+    }
+}
+
 /// A repeatable number in 0..1 for a pair of integers.
 pub fn hash(a: usize, b: usize) -> f32 {
-    let mut h = (a as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (b as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+    let mut h = LUCK.get() ^ (a as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (b as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
     h ^= h >> 29;
     h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     h ^= h >> 32;
@@ -80,5 +99,17 @@ mod tests {
             }
         }
         assert!((spring(3.0, 180.0, 18.0) - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn luck_is_only_borrowed() {
+        let plain = hash(3, 4);
+        let other = {
+            let _luck = Luck::new(7);
+            hash(3, 4)
+        };
+        assert!(other != plain && hash(3, 4) == plain);
+        let _luck = Luck::new(7);
+        assert_eq!(hash(3, 4), other);
     }
 }

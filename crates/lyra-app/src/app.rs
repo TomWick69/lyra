@@ -10,12 +10,13 @@ use crate::{model, system};
 use lyra_core::settings::{Backdrop, LightMotion, Taskbar};
 use lyra_core::{demo, Song, Theme};
 use lyra_engine::canvas::Canvas;
+use lyra_engine::cut::Move;
 use lyra_engine::ease::smooth;
-use lyra_engine::frame::Moment;
+use lyra_engine::frame::{Moment, Reel};
 use lyra_engine::light::{self, Runner};
 use lyra_engine::stage::{self, Playing, Scene};
 use lyra_engine::text::FACES;
-use lyra_engine::{styles, Director, Look, Quad, Text, STYLES};
+use lyra_engine::{styles, Cut, Director, Edit, Look, Quad, Text, STYLES};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -51,12 +52,30 @@ struct Stage {
     held: bool,
 }
 
-/// The words on screen: whose they are, the style they are in, and how far the song was.
+/// The words on screen: which edit of which song, and how far it was when.
 struct Scroll {
-    song: Arc<Song>,
-    style: usize,
+    edit: Arc<Edit>,
+    round: usize,
     t: f64,
+    at: Instant,
 }
+
+/// Words that make way for others, which no edit has planned.
+struct Leaving {
+    was: Scroll,
+    since: Instant,
+    cut: Cut,
+}
+
+impl Leaving {
+    /// Seconds since the middle of the cut.
+    fn since_middle(&self, now: Instant) -> f64 {
+        now.saturating_duration_since(self.since).as_secs_f64() - self.cut.before()
+    }
+}
+
+/// A player's position is never quite right. What is further off than this is another place.
+const ELSEWHERE: f64 = 0.9;
 
 const STAGE_IN: f32 = 0.7;
 const STAGE_OUT: f32 = 0.35;
@@ -90,12 +109,15 @@ pub struct App {
     toast: Option<(String, Instant)>,
     /// The words on screen, and those that were until the song or the style changed.
     scroll: Option<Scroll>,
-    leaving: Option<(Scroll, Instant)>,
+    leaving: Option<Leaving>,
+    /// How many have been picked by hand, so that not all come alike.
+    picks: usize,
     fullscreen: Option<(i32, i32)>,
     saver_running: bool,
     awake: bool,
     battery: bool,
-    warmed: (u64, String, String),
+    warmed: (u64, String),
+    parts_warmed: Arc<Edit>,
     demo_warm: bool,
     cover_id: u64,
     last: Instant,
@@ -143,11 +165,13 @@ impl App {
             toast: None,
             scroll: None,
             leaving: None,
+            picks: 0,
             fullscreen: None,
             saver_running: false,
             awake: false,
             battery: system::on_battery(),
             warmed: Default::default(),
+            parts_warmed: Default::default(),
             demo_warm: false,
             cover_id: u64::MAX,
             last: now,
@@ -302,6 +326,10 @@ impl App {
                 self.model.settings.style = STYLES[i].id.into();
                 self.tell(STYLES[i].name);
             }
+            Act::Within => {
+                self.model.settings.within.on ^= true;
+                self.tell(if self.model.settings.within.on { "The style changes with the song" } else { "One style for the whole song" });
+            }
             Act::After(change) => {
                 let s = &mut self.model.settings;
                 s.chain.set(change, &s.style);
@@ -338,6 +366,7 @@ impl App {
     fn housekeeping(&mut self, el: &ActiveEventLoop, now: Instant) {
         self.model.save_if_due(false);
         self.model.follow_demo(now);
+        self.model.plan(now);
         if now >= self.checks {
             self.checks = now + Duration::from_millis(500);
             self.fullscreen = if self.model.settings.hide_in_fullscreen { system::fullscreen_at() } else { None };
@@ -385,7 +414,7 @@ impl App {
                 (_, false) => "Lyra is off".to_string(),
             };
             let tip: String = tip.chars().take(120).collect();
-            let state = format!("{}{}{}{:?}{}{tip}", s.on, s.lyrics, s.light.on, s.chain.change, s.style);
+            let state = format!("{}{}{}{}{:?}{}{tip}", s.on, s.lyrics, s.light.on, s.within.on, s.chain.change, s.style);
             if state != self.synced {
                 t.sync(s, &tip);
                 self.synced = state;
@@ -409,12 +438,20 @@ impl App {
         if needed || !FACES.iter().any(|f| f.0 == m.settings.font) {
             self.text.read_fonts();
         }
-        let want = (m.song_id, m.settings.font.clone(), m.settings.style.clone());
+        let want = (m.song_id, m.settings.font.clone());
         if needed && want != self.warmed {
             let fonts = [m.settings.font.as_str(), "sans"].map(|f| self.text.font(f));
             self.text.warm(&m.song, &fonts);
             stage::warm(&mut self.text);
             self.warmed = want;
+            self.parts_warmed = Default::default();
+        }
+        if needed && !Arc::ptr_eq(&m.edit, &self.parts_warmed) {
+            for shot in m.edit.shots.iter().filter(|s| !STYLES[s.style].face.is_empty()) {
+                let font = self.text.font(STYLES[shot.style].face);
+                self.text.warm_part(&shot.song, font);
+            }
+            self.parts_warmed = m.edit.clone();
         }
         if seen && !std::mem::replace(&mut self.demo_warm, true) {
             let fonts = [m.settings.font.as_str(), "sans"].map(|f| self.text.font(f));
@@ -457,6 +494,7 @@ impl App {
             self.cover_id = u64::MAX;
             self.model.picture_lost();
             self.warmed = Default::default();
+            self.parts_warmed = Default::default();
             self.demo_warm = false;
             self.text = Text::new();
             self.tray = None;
@@ -557,10 +595,11 @@ impl App {
         toward(&mut self.song_in, m.has_song(), gently(0.4));
         toward(&mut self.paused_in, !playing, gently(0.25));
 
-        let style = &STYLES[styles::index(&s.style)];
+        // All of the song, since to begin listening takes a moment.
+        let hears = m.edit.styles().any(|i| STYLES[i].hears());
         let listen = playing
             && !m.demo
-            && (self.light_in > 0.0 && s.light.motion == LightMotion::MusicSync || self.lyrics_in > 0.0 && style.hears());
+            && (self.light_in > 0.0 && s.light.motion == LightMotion::MusicSync || self.lyrics_in > 0.0 && hears);
         m.beat.listen(listen);
         let beat = if m.demo { demo_beat(m.position(now)) } else if listen { m.beat.level() } else { 0.0 };
         if self.light_in > 0.0 {
@@ -573,25 +612,42 @@ impl App {
         let theme: Theme = m.cover_theme(now);
         let mut look = Look::new(s, theme);
         if staged {
-            look.position = stage::place(s);
+            look = look.on_stage(&s.stage);
         }
         let t = m.lyric_time(now) + 0.016;
-        // Another song or another style: what was there steps back before the new comes in.
-        let scroll = Scroll { song: m.song.clone(), style: look.style, t };
-        if let Some(old) = self.scroll.replace(scroll) {
-            if self.lyrics_in > 0.0 && !old.song.words.is_empty() && (old.style != look.style || !Arc::ptr_eq(&old.song, &m.song)) {
-                self.leaving = Some((old, now));
+        // Another song, another place in it, or a style picked by hand: a cut nobody planned.
+        let ran = |at: Instant| if playing { now.saturating_duration_since(at).as_secs_f64() } else { 0.0 };
+        if let Some(old) = self.scroll.replace(Scroll { edit: m.edit.clone(), round: m.round, t, at: now }) {
+            let jumped = (old.t + ran(old.at) - t).abs() > ELSEWHERE;
+            let changed = !Arc::ptr_eq(&old.edit, &m.edit) && !old.edit.agrees(&m.edit, t);
+            // When the last one is not half way, what it brings has hardly been seen.
+            let early = self.leaving.as_ref().is_some_and(|l| l.since_middle(now) < 0.0);
+            if self.lyrics_in > 0.0 && (jumped || changed) && !early {
+                let cut = if old.round != m.round {
+                    Cut { strength: s.within.moves * 0.7, ..Cut::new(Move::Focus) }
+                } else if jumped {
+                    Cut { strength: 0.2, pace: 0.6, ..Cut::new(Move::Focus) }
+                } else {
+                    self.picks += 1;
+                    Cut::by_hand(self.picks, s.within.moves)
+                };
+                self.leaving = Some(Leaving { was: old, since: now, cut });
             }
         }
-        let since = |at: Instant| now.saturating_duration_since(at).as_secs_f32();
-        let (mut going, mut coming) = (0.0, 1.0);
-        if let Some((_, at)) = &self.leaving {
-            going = 1.0 - smooth(since(*at) / 0.24);
-            coming = smooth((since(*at) - 0.1) / 0.24);
-            if coming >= 1.0 {
-                self.leaving = None;
+        self.leaving.take_if(|l| l.since_middle(now) >= l.cut.after());
+        let plain = Reel { edit: &m.edit, t, cut: None };
+        let (reels, styles) = match &self.leaving {
+            None => (vec![plain], m.edit.change(t)),
+            Some(l) => {
+                let x = l.since_middle(now);
+                let was = Reel { edit: &l.was.edit, t: l.was.t + ran(l.since), cut: Some((l.cut, true, x)) };
+                let is = Reel { cut: Some((l.cut, false, x)), ..plain };
+                let come = ((x + l.cut.before()) / (l.cut.before() + l.cut.after())) as f32;
+                let styles = l.was.edit.style(l.was.t).zip(m.edit.style(t)).map(|(a, b)| (a, b, come));
+                (if l.cut.leaves_in_front() { vec![is, was] } else { vec![was, is] }, styles)
             }
-        }
+        };
+        let styles = styles.unwrap_or((look.style, look.style, 1.0));
         let time = system::now();
         let clock = time.short();
         let fade = m.cover_fade(now);
@@ -645,6 +701,7 @@ impl App {
                 wall: self.wall,
                 age: stage_age,
                 art: self.art_in,
+                styles,
                 song: (self.song_in > 0.0).then_some(song),
                 hint: if i == 0 { hint } else { "" },
             };
@@ -662,12 +719,7 @@ impl App {
                     floor: if staged { 0.0 } else { o.taskbar[3] },
                 };
                 let a = smooth(self.lyrics_in) * if staged { scene.alpha } else { s.opacity };
-                if let Some((old, at)) = self.leaving.as_ref().filter(|_| going > 0.0) {
-                    let look = Look { style: old.style, ..look.clone() };
-                    let moment = Moment { t: old.t + since(*at) as f64, ..moment.clone() };
-                    quads.extend(Director::draw(&mut self.text, &old.song, &look, &moment, a * going));
-                }
-                quads.extend(Director::draw(&mut self.text, &m.song, &look, &moment, a * coming));
+                quads.extend(Director::film(&mut self.text, &reels, &look, &moment, a));
             }
             if lit {
                 let mut c = Canvas::new(&mut self.text, size.into());
@@ -724,7 +776,7 @@ impl App {
             && (self.lyrics_in == 0.0 || self.lyrics_in == 1.0);
         if still {
             // Even then some words make way for the pointer.
-            let dodges = self.lyrics_in > 0.0 && style.dodges();
+            let dodges = self.lyrics_in > 0.0 && STYLES[styles.1].dodges();
             return dodges.then(|| now + Duration::from_millis(33));
         }
         let limit = match (s.fps, self.battery) {

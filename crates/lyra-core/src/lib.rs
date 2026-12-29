@@ -8,14 +8,17 @@ pub mod matcher;
 pub mod model;
 pub mod palette;
 pub mod parse;
+pub mod parts;
 pub mod prepare;
 pub mod quick;
 pub mod settings;
 pub mod timing;
 pub mod versions;
+pub mod vibe;
 
 pub use clock::PlaybackClock;
-pub use model::{Line, Lyrics, Sync, Track, Word};
+pub use model::{Line, Lyrics, Section, Sync, Track, Word};
 pub use palette::{Rgb, Theme};
 pub use prepare::{Phrase, Song};
 pub use settings::Settings;
+pub use vibe::{Facts, Genre, Vibe};

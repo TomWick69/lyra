@@ -1,11 +1,15 @@
 //! One frame: which style draws, at what moment, with what look.
 
 use crate::canvas::{Canvas, Drawn, Quad, RectLook};
+use crate::cut::{Carry, Cut};
 use crate::ease::*;
-use crate::soul::{handheld, Mood};
+use crate::edit::Edit;
+use crate::soul::{handheld, rig, Mood};
+use crate::stage;
 use crate::styles::{self, Quiet, STYLES};
 use crate::text::{FontId, Text};
 use glam::{vec2, Vec2};
+use lyra_core::settings::{self, ClockFace};
 use lyra_core::{Settings, Song, Theme};
 
 /// How long the pretend shutter is open. A film camera's: about a 24th of a
@@ -20,11 +24,15 @@ pub struct Look {
     pub font: String,
     pub size: f32,
     pub position: (f32, f32),
+    /// On the stage, where the words make room for a clock, if there is one.
+    pub stage: Option<Option<ClockFace>>,
     pub icons: bool,
     pub motion_blur: bool,
     pub shadow: f32,
     pub glow: f32,
-    /// How unsteady the camera is, in the styles that have one.
+    /// How much the camera moves around the words.
+    pub camera: f32,
+    /// How unsteady it is, in the styles that have one.
     pub shake: f32,
     /// How restless words get that stay up long, in the styles where it suits them.
     pub fidget: f32,
@@ -38,13 +46,25 @@ impl Look {
             font: s.font.clone(),
             size: s.size,
             position: s.position,
+            stage: None,
             icons: s.icons,
             motion_blur: s.motion_blur,
             shadow: s.shadow,
             glow: s.glow,
+            camera: s.camera,
             shake: s.shake,
             fidget: s.fidget,
         }
+    }
+
+    pub fn on_stage(mut self, s: &settings::Stage) -> Look {
+        self.stage = Some(s.clock.then_some(s.face));
+        self
+    }
+
+    /// Where the middle of the words goes in a style, as a share of the screen.
+    fn place(&self, style: usize) -> (f32, f32) {
+        self.stage.map_or(self.position, |clock| stage::place(clock, style))
     }
 }
 
@@ -80,6 +100,8 @@ pub struct Frame<'a> {
     pub pointer: Option<Vec2>,
     pub clock: &'a str,
     pub floor: f32,
+    /// How much is going on in this part of the song, from 0 to 1.
+    pub level: f32,
 }
 
 impl Frame<'_> {
@@ -98,30 +120,73 @@ impl Frame<'_> {
     }
 }
 
+/// An edit as it runs, by itself or while another takes its place.
+#[derive(Clone, Copy)]
+pub struct Reel<'a> {
+    pub edit: &'a Edit,
+    /// Seconds into its song.
+    pub t: f64,
+    /// A cut that is not in the edit, because the listener asked for it, or the song is another:
+    /// whether this is the side that leaves, and the seconds since the middle.
+    pub cut: Option<(Cut, bool, f64)>,
+}
+
+/// One style, and what the cuts it takes part in do to it.
+struct Layer<'a> {
+    song: &'a Song,
+    style: usize,
+    level: f32,
+    t: f64,
+    cuts: [Option<(Cut, bool, f64)>; 2],
+}
+
 pub struct Director;
 
 impl Director {
-    /// The quads for one frame of lyrics.
+    /// The quads for one frame of lyrics, all of the song in the same style.
     pub fn draw(text: &mut Text, song: &Song, look: &Look, m: &Moment, alpha: f32) -> Vec<Quad> {
-        if song.words.is_empty() || alpha < 0.004 || m.size.0 < 8.0 || m.size.1 < 8.0 {
+        let l = Layer { song, style: look.style, level: 0.5, t: m.t, cuts: [None; 2] };
+        Self::layer(text, &l, look, m, alpha)
+    }
+
+    /// The same for songs that change their style on the way. The style in `look` is not used,
+    /// nor the time in `m`: every reel has its own.
+    pub fn film(text: &mut Text, reels: &[Reel], look: &Look, m: &Moment, alpha: f32) -> Vec<Quad> {
+        let mut quads = Vec::new();
+        for r in reels {
+            if r.cut.is_some_and(|(cut, leaves, x)| !cut.shows(leaves, x)) {
+                continue;
+            }
+            for leg in r.edit.legs(r.t).into_iter().flatten() {
+                let own = leg.cut.map(|(cut, leaves, x)| (*cut, leaves, x));
+                let l = Layer { song: &leg.shot.song, style: leg.shot.style, level: leg.shot.level, t: r.t, cuts: [own, r.cut] };
+                let drawn = Self::layer(text, &l, look, m, alpha);
+                if quads.is_empty() { quads = drawn } else { quads.extend(drawn) }
+            }
+        }
+        quads
+    }
+
+    fn layer(text: &mut Text, l: &Layer, look: &Look, m: &Moment, alpha: f32) -> Vec<Quad> {
+        if l.song.words.is_empty() || alpha < 0.004 || m.size.0 < 8.0 || m.size.1 < 8.0 {
             return Vec::new();
         }
         let from = text.generation;
-        let mut now = Self::shoot(Canvas::new(text, m.size.into()), song, look, m, alpha, 0.0);
+        let mut now = Self::shoot(Canvas::new(text, m.size.into()), l, look, m, alpha, 0.0);
         if text.generation != from {
             // The atlas was emptied half way through, so some letters point at nothing.
-            now = Self::shoot(Canvas::new(text, m.size.into()), song, look, m, alpha, 0.0);
+            now = Self::shoot(Canvas::new(text, m.size.into()), l, look, m, alpha, 0.0);
         }
         if !look.motion_blur {
             return now.quads;
         }
-        let before = Self::shoot(Canvas::ghost(text, m.size.into()), song, look, m, alpha, SHUTTER);
+        let before = Self::shoot(Canvas::ghost(text, m.size.into()), l, look, m, alpha, SHUTTER);
         now.blurred(&before)
     }
 
     /// Everything as it stood `back` seconds ago.
-    pub(crate) fn shoot(mut c: Canvas, song: &Song, look: &Look, m: &Moment, alpha: f32, back: f64) -> Drawn {
-        let info = &STYLES[look.style];
+    fn shoot(mut c: Canvas, l: &Layer, look: &Look, m: &Moment, alpha: f32, back: f64) -> Drawn {
+        let info = &STYLES[l.style];
         let size = c.size;
         c.alpha = alpha;
         c.shadow = look.shadow;
@@ -129,13 +194,14 @@ impl Director {
         // Half way it is hardly there; at the end nobody could miss it.
         c.fidget = look.fidget * (1.0 + 2.0 * look.fidget) * info.fidget;
         c.wall = m.wall - back;
-        let frame = Frame {
-            t: m.t - back,
+        let place = look.place(l.style);
+        let mut frame = Frame {
+            t: l.t - back,
             wall: m.wall - back,
             size,
-            center: vec2(size.x, size.y - m.floor) * vec2(look.position.0, look.position.1),
+            center: vec2(size.x, size.y - m.floor) * vec2(place.0, place.1),
             em: (size.x * 0.066).min(size.y * 0.115) * look.size,
-            song,
+            song: l.song,
             theme: look.theme,
             font: c.text.font(&look.font),
             icons: look.icons,
@@ -143,21 +209,54 @@ impl Director {
             pointer: m.pointer.map(|p| vec2(p.0, p.1)),
             clock: &m.clock,
             floor: m.floor,
+            level: l.level,
         };
+        let luck = Luck::new(l.song.luck);
+        let own = if info.camera * look.camera > 0.0 { rig(&frame, info.camera * look.camera * 2.0) } else { Carry::NONE };
+        // The words make way where the pointer is seen, not where it would be without a camera.
+        frame.pointer = frame.pointer.map(|p| own.back(p));
         if info.shake * look.shake > 0.0 {
             c.xf = handheld(&frame, info.shake * look.shake * 2.0);
         }
+        let [a, b] = l.cuts.map(|cut| cut.map(|(cut, leaves, x)| (cut, leaves, x - back)));
+        c.margin = [a, b].iter().flatten().map(|(cut, leaves, x)| cut.margin(&own, *leaves, *x, size, frame.center)).fold(own.beyond(size), f32::max);
         (info.draw)(&frame, &mut c);
         if info.quiet != Quiet::Own {
             between(&frame, &mut c, info.quiet == Quiet::Plain);
         }
-        c.finish()
+        drop(luck);
+        let at = frame.center;
+        let mut drawn = c.finish();
+        match (a, b) {
+            (None, None) => drawn.carry(&own),
+            (Some((cut, leaves, x)), None) | (None, Some((cut, leaves, x))) => cut.apply(&mut drawn, &own, leaves, x, size, at),
+            (Some((cut, leaves, x)), Some((over, away, y))) => {
+                cut.apply(&mut drawn, &own, leaves, x, size, at);
+                over.apply(&mut drawn, &Carry::NONE, away, y, size, at);
+            }
+        }
+        drawn
+    }
+
+    /// What one style draws, before any blur.
+    #[cfg(test)]
+    pub(crate) fn still(text: &mut Text, song: &Song, look: &Look, m: &Moment) -> Drawn {
+        let l = Layer { song, style: look.style, level: 0.5, t: m.t, cuts: [None; 2] };
+        Self::shoot(Canvas::new(text, m.size.into()), &l, look, m, 1.0, 0.0)
     }
 }
 
 /// The quiet parts: the title before the first line, and three dots in long breaks.
 fn between(f: &Frame, c: &mut Canvas, breaks: bool) {
     let Some(first) = f.song.lines.first() else { return };
+    if let Some(over) = f.song.before.filter(|_| f.t < first.start) {
+        // It began while nobody sings.
+        if let Some((from, to)) = styles::long_break(over, first.start).filter(|_| breaks) {
+            c.scope(900_003);
+            dots(f, c, from, to);
+        }
+        return;
+    }
     if first.start > 4.5 && f.t < first.start {
         let end = (first.start - 1.0).min(4.6);
         c.scope(900_001);

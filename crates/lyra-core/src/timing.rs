@@ -102,7 +102,7 @@ pub fn estimate_line(text: &str, start: f64, next: Option<f64>) -> Line {
             word
         })
         .collect();
-    Line { start, end: start + length, words, other_voice: false }
+    Line { start, end: start + length, words, ..Default::default() }
 }
 
 /// Whether anyone could sing it like this. A program that lost its place while timing the

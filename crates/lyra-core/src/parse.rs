@@ -1,7 +1,7 @@
 //! Readers for the lyric formats Lyra meets: LRC, word-timed LRC, TTML, YRC and Lyricsfile.
 
-use crate::model::{Line, Lyrics, Sync, Word};
-use crate::timing;
+use crate::model::{Line, Lyrics, Section, Sync, Word};
+use crate::{parts, timing};
 
 /// Text from a file in any of the ways Windows programs save one.
 pub fn decode(bytes: &[u8]) -> String {
@@ -54,6 +54,8 @@ pub fn parse_any(text: &str, source: &str) -> Option<Lyrics> {
 pub fn parse_lrc(text: &str, source: &str) -> Option<Lyrics> {
     let mut offset = 0.0;
     let mut raw: Vec<(f64, String)> = Vec::new();
+    // Headings and blank lines without a time belong to the line after them.
+    let mut above: Option<String> = None;
     for line in text.lines() {
         let mut rest = line.trim();
         let mut stamps = Vec::new();
@@ -65,13 +67,29 @@ pub fn parse_lrc(text: &str, source: &str) -> Option<Lyrics> {
             } else if let Some(ms) = tag.strip_prefix("offset:") {
                 // A positive LRC offset means the lyrics should come sooner.
                 offset = ms.trim().parse::<f64>().unwrap_or(0.0) / 1000.0;
-            } else if stamps.is_empty() {
+            } else if stamps.is_empty() || parts::heading(&rest[..close + 2]).is_some() {
                 break;
             }
             rest = inner[close + 1..].trim_start();
         }
-        for t in stamps {
-            raw.push((t, rest.to_string()));
+        if stamps.is_empty() && !raw.is_empty() | !rest.is_empty() && (rest.is_empty() || parts::heading(rest).is_some()) {
+            above = above.filter(|a| !a.is_empty()).or(Some(rest.to_string()));
+        }
+        for t in &stamps {
+            raw.extend(above.iter().map(|a| (*t, a.clone())));
+            // "[00:10.00][Chorus] and the first of its lines".
+            let (head, body) = rest.find(']').map_or(("", rest), |i| rest.split_at(i + 1));
+            if parts::heading(head).is_some() {
+                raw.push((*t, head.to_string()));
+                if !body.trim().is_empty() {
+                    raw.push((*t, body.trim().to_string()));
+                }
+            } else {
+                raw.push((*t, rest.to_string()));
+            }
+        }
+        if !stamps.is_empty() {
+            above = None;
         }
     }
     if raw.is_empty() {
@@ -81,25 +99,36 @@ pub fn parse_lrc(text: &str, source: &str) -> Option<Lyrics> {
 
     let mut word_timed = false;
     let mut lines: Vec<Line> = Vec::new();
+    let mut blank = false;
+    // When the last line with words began, by its stamp.
+    let mut last = f64::MIN;
     for i in 0..raw.len() {
         let (t, body) = &raw[i];
-        // Two lines on one stamp are a line and its translation: keep the first.
-        if i > 0 && (raw[i - 1].0 - t).abs() < 0.001 && !raw[i - 1].1.is_empty() {
-            continue;
-        }
         let start = (t - offset).max(0.0);
-        let next = raw[i + 1..].iter().find(|n| n.0 > t + 0.001).map(|n| (n.0 - offset).max(0.0));
-        if body.trim().is_empty() || is_credit(body, start) {
+        if body.trim().is_empty() {
+            blank = true;
             continue;
         }
-        let line = match stamped_words(body, start, offset, next) {
+        if parts::heading(body).is_some() {
+            let words = vec![Word { text: body.clone(), start, end: start, space_after: false }];
+            lines.push(Line { start, end: start, words, ..Default::default() });
+            continue;
+        }
+        // Two lines on one stamp are a line and its translation: keep the first.
+        if (last - t).abs() < 0.001 || is_credit(body, start) {
+            continue;
+        }
+        last = *t;
+        let next = raw[i + 1..].iter().find(|n| n.0 > t + 0.001).map(|n| (n.0 - offset).max(0.0));
+        let mut line = match stamped_words(body, start, offset, next) {
             Some(words) => {
                 word_timed = true;
-                Line { start, end: words.last().unwrap().end, words, other_voice: false }
+                Line { start, end: words.last().unwrap().end, words, ..Default::default() }
             }
             None => timing::estimate_line(body, start, next),
         };
         if !line.words.is_empty() {
+            line.opens = std::mem::take(&mut blank).then_some(Section::Any);
             lines.push(line);
         }
     }
@@ -177,7 +206,7 @@ pub fn parse_yrc(text: &str, source: &str) -> Option<Lyrics> {
             rest = &after[end..];
         }
         let words = join_syllables(tokens);
-        let line = Line { start, end: start + len, words, other_voice: false };
+        let line = Line { start, end: start + len, words, ..Default::default() };
         if !line.words.is_empty() && !is_credit(&line.text(), start) {
             lines.push(line);
         }
@@ -272,7 +301,7 @@ pub fn parse_lyricsfile(text: &str, source: &str) -> Option<Lyrics> {
             });
             (from, to.min(from + 4.0), w.text.clone() + if bare { " " } else { "" })
         });
-        lines.push(Line { start, end: start, words: join_syllables(tokens.collect()), other_voice: false });
+        lines.push(Line { start, end: start, words: join_syllables(tokens.collect()), ..Default::default() });
     }
     lines.retain(|l| !l.words.is_empty());
     finish(lines, if word_timed { Sync::Word } else { Sync::Line }, source)
@@ -319,15 +348,25 @@ pub fn parse_ttml(text: &str, source: &str) -> Option<Lyrics> {
         n.attributes().find(|a| a.name() == name).map(|a| a.value().to_string())
     };
     let mut word_timed = false;
-    let mut first_agent: Option<String> = None;
+    let (mut inside, mut missed) = (None, None);
+    let mut singers: Vec<String> = Vec::new();
     let mut lines = Vec::new();
     for p in doc.descendants().filter(|n| n.has_tag_name_local("p")) {
         let Some(start) = attr(p, "begin").and_then(|t| timestamp(&t)) else { continue };
         let end = attr(p, "end").and_then(|t| timestamp(&t)).unwrap_or(start + 3.0);
-        let agent = attr(p, "agent");
-        if first_agent.is_none() {
-            first_agent = agent.clone();
-        }
+        // The part it is in: the first line of each is where that begins.
+        let part = p.ancestors().find(|n| n.has_tag_name_local("div"));
+        let opens = part.filter(|d| Some(d.id()) != inside).map(|d| {
+            let name = attr(d, "song-part").or(attr(d, "songPart")).unwrap_or_default();
+            parts::heading(&format!("[{name}]")).map_or(Section::Any, |h| h.0)
+        });
+        inside = part.map(|d| d.id());
+        let singer = attr(p, "agent").map(|a| {
+            singers.iter().position(|s| *s == a).unwrap_or_else(|| {
+                singers.push(a);
+                singers.len() - 1
+            })
+        });
         let mut tokens: Vec<(f64, f64, String)> = Vec::new();
         for child in p.children() {
             if child.is_text() {
@@ -352,10 +391,14 @@ pub fn parse_ttml(text: &str, source: &str) -> Option<Lyrics> {
             timing::estimate_line(&t, start, Some(end))
         } else {
             word_timed = true;
-            Line { start, end, words: join_syllables(tokens), other_voice: false }
+            Line { start, end, words: join_syllables(tokens), ..Default::default() }
         };
-        line.other_voice = agent.is_some() && agent != first_agent;
-        if !line.words.is_empty() {
+        line.singer = singer.unwrap_or(0).min(u8::MAX as usize) as u8;
+        line.other_voice = line.singer % 2 == 1;
+        line.opens = opens.or(std::mem::take(&mut missed));
+        if line.words.is_empty() {
+            missed = line.opens;
+        } else {
             lines.push(line);
         }
     }
@@ -373,18 +416,26 @@ impl LocalName for roxmltree::Node<'_, '_> {
 
 /// Lyrics without times, spread over the song so there is still something to follow.
 pub fn from_plain(text: &str, duration: f64, source: &str) -> Option<Lyrics> {
-    let body: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut body: Vec<(&str, bool)> = Vec::new();
+    let mut blank = false;
+    for l in text.lines().map(str::trim) {
+        blank |= l.is_empty();
+        if !l.is_empty() {
+            body.push((l, std::mem::take(&mut blank)));
+        }
+    }
     if body.is_empty() || duration < 20.0 {
         return None;
     }
     let weight = |l: &str| l.chars().count().max(8) as f64;
-    let total: f64 = body.iter().map(|l| weight(l)).sum();
+    let total: f64 = body.iter().map(|l| weight(l.0)).sum();
     let (from, span) = (duration * 0.06, duration * 0.86);
     let mut t = from;
     let mut lines = Vec::new();
-    for l in body {
+    for (l, blank) in body {
         let len = weight(l) / total * span;
-        lines.push(timing::estimate_line(l, t, Some(t + len)));
+        let opens = blank.then_some(Section::Any);
+        lines.push(Line { opens, ..timing::estimate_line(l, t, Some(t + len)) });
         t += len;
     }
     finish(lines, Sync::Plain, source)
@@ -434,6 +485,7 @@ fn join_syllables(tokens: Vec<(f64, f64, String)>) -> Vec<Word> {
 
 fn finish(mut lines: Vec<Line>, sync: Sync, source: &str) -> Option<Lyrics> {
     lines.sort_by(|a, b| a.start.total_cmp(&b.start));
+    parts::mark(&mut lines);
     for line in &mut lines {
         // Chinese files put wide brackets and commas around English words too.
         if !line.words.iter().any(|w| w.text.chars().any(timing::is_unspaced)) {

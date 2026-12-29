@@ -121,7 +121,7 @@ fn main() {
                 here: 1.0, title: "Paper Boats", artist: "Lyra", before: ("", ""), age: 30.0, cover: 1.0, progress: Some(0.4), paused: 0.0,
             };
             let scene = stage::Scene {
-                size: SIZE, alpha: 1.0, settings: &settings, theme, time, wall: t, age: 30.0, art: 1.0, song: Some(song), hint: "",
+                size: SIZE, alpha: 1.0, settings: &settings, theme, time, wall: t, age: 30.0, art: 1.0, styles: (0, 0, 1.0), song: Some(song), hint: "",
             };
             stage::behind(text, &scene)
         });

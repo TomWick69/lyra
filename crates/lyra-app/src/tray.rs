@@ -15,6 +15,8 @@ pub enum Act {
     Later,
     Earlier,
     Style(usize),
+    /// Other styles within a song, or not.
+    Within,
     /// What the style does when a song is over.
     After(Change),
     Demo,
@@ -25,10 +27,11 @@ pub enum Act {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-const AFTER: [(&str, Change, &str); 3] = [
-    ("after-never", Change::Never, "Keep the style"),
+const AFTER: [(&str, Change, &str); 4] = [
+    ("after-never", Change::Never, "The same style"),
     ("after-order", Change::InOrder, "The next in my list"),
     ("after-random", Change::Random, "Surprise me"),
+    ("after-fit", Change::Fit, "Fit the song"),
 ];
 
 pub fn shortcut(id: &str) -> Option<Act> {
@@ -87,6 +90,7 @@ mod win {
         lyrics: CheckMenuItem,
         light: CheckMenuItem,
         styles: Vec<CheckMenuItem>,
+        within: CheckMenuItem,
         after: Vec<CheckMenuItem>,
     }
 
@@ -109,6 +113,7 @@ mod win {
                 group = info.group;
                 list.append(item).ok()?;
             }
+            let within = CheckMenuItem::with_id("within", "Change with the song", true, true, None);
             let after: Vec<CheckMenuItem> = AFTER.iter().map(|(id, _, name)| CheckMenuItem::with_id(*id, *name, true, false, None)).collect();
             let then = Submenu::new("After each song", true);
             for item in &after {
@@ -120,6 +125,7 @@ mod win {
                 &lyrics,
                 &light,
                 &list,
+                &within,
                 &then,
                 &MenuItem::with_id("stage", "Open the stage", true, None),
                 &PredefinedMenuItem::separator(),
@@ -134,6 +140,7 @@ mod win {
                     "on" => Act::Toggle,
                     "lyrics" => Act::Lyrics,
                     "light" => Act::Light,
+                    "within" => Act::Within,
                     "stage" => Act::Stage,
                     "show" => Act::Show,
                     "quit" => Act::Quit,
@@ -157,7 +164,7 @@ mod win {
                 .with_icon(picture(true)?)
                 .build()
                 .ok()?;
-            Some(Tray { icon, on, lyrics, light, styles, after })
+            Some(Tray { icon, on, lyrics, light, styles, within, after })
         }
 
         /// Makes the ticks match the settings.
@@ -169,6 +176,7 @@ mod win {
             for (i, item) in self.styles.iter().enumerate() {
                 item.set_checked(i == now);
             }
+            self.within.set_checked(s.within.on);
             for (item, (_, change, _)) in self.after.iter().zip(AFTER) {
                 item.set_checked(change == s.chain.change);
             }

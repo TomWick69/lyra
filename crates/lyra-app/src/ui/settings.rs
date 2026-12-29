@@ -25,7 +25,8 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
             if slide_row(ui, "Timing for every song", "Bluetooth speakers often need lyrics a little later.", &mut off, -2.0..=2.0, say) {
                 s.offset = (off as f64 * 20.0).round() / 20.0;
             }
-            let hint = "It has them for more songs than LRCLIB, which is always asked. Each gets only the title, artist and length.";
+            let hint = "It has them for more songs than LRCLIB, which is always asked, and knows genre, mood and tempo. Each gets only the \
+                title, artist and length, and GitHub, for songs that were timed by hand, only NetEase's number for the song.";
             if switch_row(ui, cx, "Ask NetEase for word times", hint, &mut s.word_sources) {
                 cx.model.settings.word_sources = s.word_sources;
                 cx.model.store.forget_found(&cx.model.track);
@@ -41,8 +42,7 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
             row(ui, "Look this song up again", "Forgets what was saved or chosen for it.", 150.0, |ui| {
                 ui.add_enabled_ui(can, |ui| {
                     if button(ui, cx, "arrow-counter-clockwise", "Look again", Kind::Plain).clicked() {
-                        cx.model.store.forget(&cx.model.track);
-                        cx.model.look_up();
+                        cx.model.look_again();
                     }
                 });
             });

@@ -50,7 +50,21 @@ pub struct Word {
     pub space_after: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// What the parts of a song are called.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Section {
+    /// Some part or other: there was only a blank line.
+    Any,
+    Intro,
+    Verse,
+    /// What leads up to a chorus.
+    Lead,
+    Chorus,
+    Bridge,
+    Outro,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     pub start: f64,
     pub end: f64,
@@ -58,6 +72,16 @@ pub struct Line {
     /// Second voice in a duet; Messages puts it on the other side.
     #[serde(default)]
     pub other_voice: bool,
+    /// Who sings it, counted from 0 in the order they come in.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub singer: u8,
+    /// The part of the song that begins here, where the source says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens: Option<Section>,
+}
+
+fn is_first(singer: &u8) -> bool {
+    *singer == 0
 }
 
 impl Line {
@@ -84,6 +108,11 @@ pub struct Lyrics {
 impl Lyrics {
     pub fn text(&self) -> String {
         self.lines.iter().map(Line::text).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Whether more than one is singing, as far as the source says.
+    pub fn voices(&self) -> bool {
+        self.lines.iter().any(|l| l.singer != self.lines[0].singer)
     }
 
     /// Everything later by so many seconds, or sooner.

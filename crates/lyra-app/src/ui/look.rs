@@ -28,7 +28,7 @@ pub fn pinned(ui: &mut Eui, cx: &mut Cx, title: &str, about: &str, v: Preview, a
 }
 
 pub fn page(ui: &mut Eui, cx: &mut Cx) {
-    let v = Preview { look: cx.look(), words: true, light: false, behind: Backing::Desktop(0.24) };
+    let v = Preview { look: cx.look(), words: true, edit: true, light: false, behind: Backing::Desktop(0.24) };
     pinned(ui, cx, "Look", "How the words look over your desktop. Changes show here at once.", v, |ui, cx| {
         let skin = cx.skin;
         let mut s = cx.model.settings.clone();
@@ -57,6 +57,7 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
         group(ui, "Details", |ui| {
             switch_row(ui, cx, "Icons", "Small pictures beside the words that have one.", &mut s.icons);
             switch_row(ui, cx, "Motion blur", "Fast letters smear a little, as on film.", &mut s.motion_blur);
+            slide_row(ui, "Camera", "How much it moves around the words: closer, further away, and to the side.", &mut s.camera, 0.0..=1.0, percent);
             slide_row(ui, "Camera shake", "An unsteady hand, in the styles where the camera moves.", &mut s.shake, 0.0..=1.0, percent);
             slide_row(ui, "Letter shake", "A hint of life in words that stay up long, where it suits the style.", &mut s.fidget, 0.0..=1.0, percent);
             slide_row(ui, "Shadow", "Keeps words readable over bright windows.", &mut s.shadow, 0.0..=1.0, percent);

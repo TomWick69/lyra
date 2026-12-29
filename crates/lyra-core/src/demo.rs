@@ -2,20 +2,25 @@
 
 use crate::model::{Lyrics, Track};
 use crate::parse::parse_lrc;
+use crate::vibe::Facts;
 
 const LRC: &str = "\
+[Verse: Lyra]
 [00:00.60]Put your phone down, look at the sky
 [00:03.60]Every star is a light left on
 [00:06.60]You lost your keys, you lost the time
 [00:09.60]But the night keeps playing our song
+[Chorus]
 [00:12.80]Paper boats on a silver river
 [00:15.80]Your heart beats slow, then all at once
 [00:18.80]Hold my hand and count to never
 [00:21.60]We could dance into the sun
+[Verse: Juno]
 [00:24.80]Tell me a secret, whisper it low
 [00:27.80]I will fold it and let it float
 [00:30.60]Paper boats, paper boats
 [00:33.60]Baby don't wake up, stay in this dream
+[Outro: Lyra]
 [00:36.80]The rain is falling on an empty street
 [00:40.00]Take the long road home with me
 [00:43.40]Paper boats
@@ -34,6 +39,10 @@ pub fn lyrics() -> Lyrics {
         line.other_voice = i % 4 == 3;
     }
     l
+}
+
+pub fn facts() -> Facts {
+    Facts { genres: vec!["Indie pop".into()], bpm: Some(96.0), ..Default::default() }
 }
 
 /// A cover to go with it: `size` square, RGBA.
@@ -94,6 +103,8 @@ mod tests {
     fn demo_is_well_formed() {
         let l = super::lyrics();
         assert_eq!(l.lines.len(), 15);
+        assert_eq!(l.lines.iter().filter(|l| l.opens.is_some()).count(), 4);
+        assert_eq!([0, 4, 8, 12].map(|i| l.lines[i].singer), [0, 0, 1, 0]);
         assert!(l.lines.last().unwrap().end < super::LENGTH);
         assert_eq!(super::cover(16).len(), 16 * 16 * 4);
     }

@@ -156,8 +156,7 @@ impl Lent<'_> {
 
 /// When the title makes way for the first line, if there is time to show it at all.
 fn title_leaves(song: &Song) -> Option<f64> {
-    let first = song.lines.first().filter(|l| l.start > 4.5 && !song.title.is_empty())?;
-    Some((first.start - 1.1).min(4.8))
+    song.intro(4.5).map(|first| (first - 1.1).min(4.8))
 }
 
 /// How much there is in front of the picture: it steps back for words.
@@ -235,7 +234,7 @@ pub fn record(f: &Frame, c: &mut Canvas) {
     // The arm. Its needle creeps inwards as the song goes by, on a circle about the pivot.
     const PIVOT: Vec2 = vec2(1.25, -0.8);
     const LONG: f32 = 1.35;
-    let through = (f.t / (f.song.end() + 6.0)).clamp(0.0, 1.0) as f32;
+    let through = (f.t / (f.song.finale() + 6.0)).clamp(0.0, 1.0) as f32;
     let r = lerp(0.985, 0.42, through);
     let far = PIVOT.length();
     let turn = ((r * r + far * far - LONG * LONG) / (2.0 * r * far)).clamp(-1.0, 1.0).acos();

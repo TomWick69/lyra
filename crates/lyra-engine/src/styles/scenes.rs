@@ -109,7 +109,7 @@ fn statement<'a>(song: &'a Song, l: usize, out: &mut Vec<Piece<'a>>) {
 fn code(f: &Frame, c: &mut Canvas, icons: bool) {
     let song = f.song;
     // Before the first line, the title is typed as a comment.
-    let head = song.lines.first().is_some_and(|l| l.start > 4.5 && !song.title.is_empty()) as usize * 2;
+    let head = song.intro(4.5).is_some() as usize * 2;
     let begin = |l: usize| match l {
         0 | 1 if l < head => 0.4 + l as f64 * (0.3 + song.title.chars().count() as f64 * 0.045),
         l => song.lines[l - head].start - 0.3,

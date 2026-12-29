@@ -1,12 +1,16 @@
 //! Renders frames without a window:
-//!   preview <style|all> <out dir> <from> <to> <fps> [WxH] [lyrics file] [flags]
+//!   preview <style|all|edit> <out dir> <from> <to> <fps> [WxH] [lyrics file] [flags]
+//! edit changes the style within the song, with home=style, seed=N, moves=0..1, energy=0..1, joy=0..1,
+//! cut=Into|OutOf|Pan|Roll|Turn|Fall|Burst|Slice|Flip|Focus
 //! flags: light, shutter (average 5 frames, as a phone camera would), bg=RRGGBB, title=..., font=...,
-//! cover=FILE, picture=FILE, dim=0..1 (the cover's colours behind),
+//! camera=0..1, cover=FILE, picture=FILE, dim=0..1 (the cover's colours behind),
 //! stage=classic|stacked|flip|dial|words|small|none, with backdrop=black|art|cover|picture, blur=0..1,
 //! opacity=0..1, dark=0..1, time=H:M:S, 24h, paused=0..1
 
 use lyra_core::settings::{Backdrop, ClockFace, Stage};
-use lyra_core::{demo, parse, Rgb, Settings, Song, Theme, Track};
+use lyra_core::{demo, parse, Rgb, Settings, Song, Theme, Track, Vibe};
+use lyra_engine::edit::Brief;
+use lyra_engine::frame::Reel;
 use lyra_engine::light::{self, Runner};
 use lyra_engine::*;
 
@@ -100,15 +104,35 @@ fn main() {
     let bg = opt("bg").map_or(Rgb(0.0, 0.0, 0.0), |h| Rgb::hex(u32::from_str_radix(h, 16).unwrap()));
     let clear = wgpu::Color { r: bg.0 as f64, g: bg.1 as f64, b: bg.2 as f64, a: 1.0 };
 
-    let which: Vec<usize> = if style == "all" { (0..STYLES.len()).collect() } else { vec![styles::index(style)] };
+    let which: Vec<usize> = match style.as_str() {
+        "all" => (0..STYLES.len()).collect(),
+        "edit" => vec![styles::index(opt("home").unwrap_or("butter"))],
+        one => vec![styles::index(one)],
+    };
     for s in which {
-        let mut settings = Settings { font: opt("font").unwrap_or("sans").into(), style: STYLES[s].id.into(), ..Default::default() };
+        let mut settings = Settings { font: opt("font").unwrap_or("sans").into(), style: STYLES[s].id.into(), camera: share("camera", 0.5), ..Default::default() };
         if let Some(stage) = &on_stage {
             settings.stage = stage.clone();
-            settings.position = stage::place(&settings);
         }
         let mut look = Look::new(&settings, theme);
+        if let Some(stage) = &on_stage {
+            look = look.on_stage(stage);
+        }
         look.style = s;
+        settings.within.on = style == "edit";
+        settings.within.moves = share("moves", settings.within.moves);
+        let vibe = Vibe { energy: share("energy", 0.6), joy: share("joy", 0.6), ..Default::default() };
+        let brief = Brief { song: &song, vibe: &vibe, within: &settings.within, home: s, list: &[], seed: share("seed", 1.0) as usize };
+        let mut edit = Edit::plan(&brief, None, false);
+        for shot in &mut edit.shots {
+            if let Some(how) = opt("cut").and_then(|c| cut::MOVES.into_iter().find(|m| format!("{m:?}") == c)) {
+                shot.cut.how = how;
+            }
+        }
+        for shot in edit.shots.iter().filter(|_| style == "edit") {
+            let c = &shot.cut;
+            println!("{:7.2}  {:<16} {:?}, {:.2}, by {:?} {:?} {:.2}: {}", shot.from.max(0.0), STYLES[shot.style].id, shot.kind, shot.level, c.how, c.way.to_array(), c.strength, shot.song.line_text(0));
+        }
         look.shadow = if opt("bg").is_some() { 0.35 } else { 0.0 };
         let (sub, open) = if flag("shutter") { (5, 5.0) } else { (1, 1.0) };
         if flag("shutter") {
@@ -150,12 +174,20 @@ fn main() {
                         wall: t,
                         age: t as f32,
                         art: 1.0,
+                        styles: {
+                            let now = edit.at(t);
+                            let shot = &edit.shots[now];
+                            (edit.shots[now.max(1) - 1].style, shot.style, ((t - shot.from) / 0.8).clamp(0.0, 1.0) as f32)
+                        },
                         song: Some(playing),
                         hint: "",
                     };
                     quads.extend(stage::behind(&mut text, &scene));
                 }
-                quads.extend(Director::draw(&mut text, &song, &look, &m, 1.0));
+                quads.extend(match style.as_str() {
+                    "edit" => Director::film(&mut text, &[Reel { edit: &edit, t, cut: None }], &look, &m, 1.0),
+                    _ => Director::draw(&mut text, &song, &look, &m, 1.0),
+                });
                 if flag("light") {
                     run.step((1.0 / fps / open) as f32, &lsettings, 0.0);
                     let mut c = Canvas::new(&mut text, glam::vec2(w as f32, h as f32));
@@ -172,7 +204,7 @@ fn main() {
                 }
             }
             let px: Vec<u8> = sum.into_iter().map(|v| (v / sub as u32) as u8).collect();
-            let name = out.join(format!("{}_{i:04}.png", STYLES[s].id));
+            let name = out.join(format!("{}_{i:04}.png", if style == "edit" { "edit" } else { STYLES[s].id }));
             image::save_buffer(name, &px, w, h, image::ColorType::Rgba8).unwrap();
         }
         println!("{}: {frames} frames, {most} quads, {:.0} ms each", STYLES[s].id, started.elapsed().as_secs_f64() * 1000.0 / frames.max(1) as f64);

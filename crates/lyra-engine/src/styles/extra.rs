@@ -256,9 +256,9 @@ pub fn caption(f: &Frame, c: &mut Canvas) {
         c.rect(mid, half, RectLook::fill(Rgb(0.07, 0.07, 0.08).a(0.86 * alpha)).radius(half.y));
     };
     // What is playing, while there is nothing to read yet.
-    if let Some(first) = song.lines.first().filter(|l| l.start > 4.5 && !song.title.is_empty()) {
+    if let Some(first) = song.intro(4.5) {
         let come = smooth(f.since(0.6) / 0.35);
-        let go = smooth(f.since((first.start - 1.0).min(5.0)) / 0.3);
+        let go = smooth(f.since((first - 1.0).min(5.0)) / 0.3);
         let alpha = come * (1.0 - go);
         if alpha > 0.0 {
             let what = if song.artist.is_empty() { song.title.clone() } else { format!("{} \u{b7} {}", song.title, song.artist) };

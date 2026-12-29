@@ -2,7 +2,7 @@
 //! learn from another.
 
 use crate::matcher::normalize;
-use crate::model::{Lyrics, Word};
+use crate::model::{Lyrics, Section, Word};
 use crate::timing::is_unspaced;
 
 /// How two versions of the same words differ in time.
@@ -75,6 +75,46 @@ pub fn mend(l: &mut Lyrics, by: &Lyrics) {
             }
         }
         words.splice(first.word..first.word + n, [Word { text, start: first.start, end, space_after }]);
+    }
+}
+
+/// Learns from another version of the same words where the parts of the song begin and who
+/// sings which line, as far as this one does not say so itself. Words and times stay.
+pub fn learn(l: &mut Lyrics, from: &Lyrics) {
+    let named = |l: &Lyrics| l.lines.iter().any(|l| l.opens.is_some_and(|o| o != Section::Any));
+    let marked = |l: &Lyrics| l.lines.iter().skip(1).any(|l| l.opens.is_some());
+    let parts = !marked(l) && marked(from) || !named(l) && named(from);
+    let voices = !l.voices() && from.voices();
+    if !parts && !voices {
+        return;
+    }
+    let (a, b) = (spell(l), spell(from));
+    let pairs = shared(&a, &b);
+    if pairs.len() * 2 < a.len().min(b.len()) {
+        return;
+    }
+    if parts {
+        for (n, line) in from.lines.iter().enumerate().filter(|l| l.1.opens.is_some()) {
+            // One of its first words, and where that is over here.
+            let near = pairs.iter().skip_while(|p| b[p.1].line < n).take_while(|p| b[p.1].line == n);
+            let Some((i, j)) = near.copied().find(|p| b[p.1].word < 3) else { continue };
+            // It may be the end of a longer line here, and what begins is the next one.
+            let late = a[i].word > b[j].word + 2 && a[i].word * 2 > l.lines[a[i].line].words.len();
+            if let Some(here) = l.lines.get_mut(a[i].line + late as usize) {
+                here.opens = line.opens;
+            }
+        }
+    }
+    if voices {
+        let mut votes = vec![Vec::new(); l.lines.len()];
+        pairs.iter().for_each(|(i, j)| votes[a[*i].line].push(b[*j].line));
+        let mut last = (0, false);
+        for (line, votes) in l.lines.iter_mut().zip(votes) {
+            let singer = |n: &usize| (from.lines[*n].singer, from.lines[*n].other_voice);
+            let count = |s| votes.iter().filter(|v| singer(v) == s).count();
+            last = votes.iter().map(singer).max_by_key(|s| count(*s)).unwrap_or(last);
+            (line.singer, line.other_voice) = last;
+        }
     }
 }
 
@@ -230,6 +270,29 @@ mod tests {
         let same = b.clone();
         mend(&mut b, &a);
         assert_eq!(b, same);
+    }
+
+    #[test]
+    fn parts_and_singers_are_learned_from_another_version() {
+        let mut a = lines(&VERSE);
+        // The same with other line breaks, blank lines, and a heading with a name.
+        let text = "[00:01.00]paper boats\n[00:02.00]on a silver river\n[00:03.00]I let them go where the water goes float on, float on\n\n[00:06.00]Every light in the harbor knows\n[00:07.00]how to sing you home\n[Chorus: Bo]\n[00:09.00]float on, float on\n[00:12.00]hold the morning in your hands and we float on again";
+        let b = crate::parse::parse_lrc(text, "").unwrap();
+        learn(&mut a, &b);
+        let opens: Vec<_> = a.lines.iter().map(|l| l.opens).collect();
+        assert_eq!(opens, [None, None, None, Some(Section::Any), None, Some(Section::Chorus), None, None]);
+        assert_eq!(a.lines.iter().map(|l| l.singer).collect::<Vec<_>>(), [0, 0, 0, 0, 0, 1, 1, 1]);
+        assert!(a.lines[6].other_voice && !a.lines[4].other_voice);
+        assert_eq!(a.text(), lines(&VERSE).text());
+        // What it knows by now it keeps.
+        let was = a.clone();
+        learn(&mut a, &lines(&VERSE));
+        learn(&mut a, &b);
+        assert_eq!(a, was);
+        let mut song = lines(&[(1.0, "another song"), (2.0, "with other words in it"), (3.0, "about something else")]);
+        let was = song.clone();
+        learn(&mut song, &b);
+        assert_eq!(song, was);
     }
 
     #[test]

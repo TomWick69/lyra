@@ -30,7 +30,7 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
     let full = r.width().max(r.height());
     let s = lerp(side, full, big);
     let cover = Rect::from_center_size(pos2(r.center().x, r.top() + lerp(side * 0.5, r.height() * 0.5, big)), vec2(s, s));
-    let song = cx.model.song.clone();
+    let edit = cx.model.edit.clone();
     let mut look = cx.look();
     look.position = (0.5, 0.35);
     look.size = 1.0;
@@ -56,7 +56,8 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
         }
         let mut quads = c.finish().quads;
         if words > 0.0 {
-            quads.extend(Director::draw(text, &song, &look, &Moment { size: (size.x, size.y), ..moment }, words));
+            let reel = Reel { edit: &edit, t: moment.t, cut: None };
+            quads.extend(Director::film(text, &[reel], &look, &Moment { size: (size.x, size.y), ..moment }, words));
         }
         // Dark below, so the controls read on any cover.
         let mut c = Canvas::new(text, size);
@@ -115,7 +116,7 @@ fn seek(ui: &mut Eui, cx: &mut Cx, r: Rect) {
         cx.mem.seek_sent = None;
     }
     let shown = cx.mem.seeking.or(cx.mem.seek_sent.map(|s| s.0)).unwrap_or(real).clamp(0.0, len.max(0.0));
-    let can = len > 1.0 && (cx.model.demo || cx.model.playing.as_ref().is_some_and(|p| p.can_seek));
+    let can = cx.can_seek();
     let line = r.shrink2(vec2(48.0, 0.0));
     let resp = ui.interact(line.expand2(vec2(6.0, 4.0)), ui.scope_id().with("seek"), if can { Sense::click_and_drag() } else { Sense::hover() });
     resp.widget_info(|| egui::WidgetInfo::slider(can, shown, "Position"));
@@ -143,12 +144,7 @@ fn seek(ui: &mut Eui, cx: &mut Cx, r: Rect) {
     }
     if resp.clicked() || resp.drag_stopped() {
         if let Some(to) = cx.mem.seeking.take() {
-            if cx.model.demo {
-                cx.model.seek_demo(to);
-            } else {
-                cx.send(Command::Seek(to));
-                cx.mem.seek_sent = Some((to, cx.now));
-            }
+            cx.seek(to);
         }
     }
 }

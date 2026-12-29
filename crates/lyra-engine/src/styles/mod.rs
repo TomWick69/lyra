@@ -18,7 +18,7 @@ use crate::soul::{Mood, GONE};
 use crate::text::{settle, Shaped, Text};
 use glam::{vec2, Vec2};
 use lyra_core::icons::Icon;
-use lyra_core::{Rgb, Song};
+use lyra_core::{Genre, Rgb, Song};
 use std::ops::{Add, Mul, Range, Sub};
 use std::sync::Arc;
 
@@ -57,6 +57,14 @@ pub struct StyleInfo {
     /// typed, or in a bubble.
     pub fidget: f32,
     pub room: Room,
+    /// How much of the camera's own moves suits it, on top of those the style makes itself.
+    pub camera: f32,
+    /// How much is going on in it, and how glad it looks, both from 0 to 1.
+    pub feel: (f32, f32),
+    /// The music it goes with best.
+    pub suits: &'static [Genre],
+    /// A typeface it needs besides the one that is set.
+    pub face: &'static str,
 }
 
 impl StyleInfo {
@@ -70,35 +78,37 @@ impl StyleInfo {
     }
 }
 
+use Genre as G;
+
 pub static STYLES: &[StyleInfo] = &[
-    StyleInfo { id: "butter", name: "Butter", group: "Kinetic", about: "Short phrases glide in letter by letter, with icons and a passing light.", draw: butter::draw, quiet: Quiet::Plain, shake: 0.0, fidget: 1.0, room: Room::Middle },
-    StyleInfo { id: "ship", name: "Ship", group: "Kinetic", about: "Words land one by one on a wall of type that drifts in 3D.", draw: kinetic::ship, quiet: Quiet::Plain, shake: 1.5, fidget: 0.8, room: Room::Whole },
-    StyleInfo { id: "fisheye", name: "Fisheye", group: "Kinetic", about: "A tight stack of three words, bulging through a lens.", draw: kinetic::fisheye, quiet: Quiet::Plain, shake: 0.5, fidget: 0.8, room: Room::Middle },
-    StyleInfo { id: "visual", name: "Visual", group: "Kinetic", about: "A centred stack, with an icon for every word that has one.", draw: kinetic::visual, quiet: Quiet::Plain, shake: 0.0, fidget: 1.0, room: Room::Middle },
-    StyleInfo { id: "fisheye-visual", name: "Fisheye Visual", group: "Kinetic", about: "Fisheye, with icons beside the words.", draw: kinetic::fisheye_visual, quiet: Quiet::Plain, shake: 0.5, fidget: 0.8, room: Room::Middle },
-    StyleInfo { id: "wall", name: "Wall", group: "Kinetic", about: "The whole song on one rising wall, each word turning bold letter by letter.", draw: kinetic::wall, quiet: Quiet::Own, shake: 0.6, fidget: 0.8, room: Room::Whole },
-    StyleInfo { id: "slot-machine", name: "Slot Machine", group: "Kinetic", about: "Three words at a time, dropped in like reels beside a changing icon.", draw: kinetic::slot_machine, quiet: Quiet::Plain, shake: 0.0, fidget: 0.8, room: Room::Low },
-    StyleInfo { id: "silk", name: "Silk", group: "Kinetic", about: "Words come into focus where they stand, like a lens finding them.", draw: kinetic::silk, quiet: Quiet::Plain, shake: 0.0, fidget: 0.9, room: Room::Middle },
-    StyleInfo { id: "marquee", name: "Marquee", group: "Portfolio", about: "One endless line rushing past, each word filling in as it reaches the middle.", draw: folio::marquee, quiet: Quiet::Title, shake: 0.5, fidget: 0.6, room: Room::Low },
-    StyleInfo { id: "stretch", name: "Stretch", group: "Portfolio", about: "Elastic type: each new word shoves the others narrow and flat.", draw: folio::stretch, quiet: Quiet::Plain, shake: 0.4, fidget: 0.7, room: Room::Middle },
-    StyleInfo { id: "echo", name: "Echo", group: "Portfolio", about: "Outlined copies repeat every move a moment later, and fan out with each word.", draw: folio::echo, quiet: Quiet::Plain, shake: 0.3, fidget: 0.9, room: Room::Whole },
-    StyleInfo { id: "cylinder", name: "Cylinder", group: "Portfolio", about: "Lines wound round a drum that turns to bring each word to the front.", draw: folio::cylinder, quiet: Quiet::Title, shake: 0.6, fidget: 0.0, room: Room::Middle },
-    StyleInfo { id: "reveal", name: "Reveal", group: "Portfolio", about: "Large lines that rise from behind an edge, laid out like a magazine.", draw: folio::reveal, quiet: Quiet::Plain, shake: 0.0, fidget: 1.0, room: Room::Whole },
-    StyleInfo { id: "codestyle", name: "Codestyle", group: "Scenes", about: "The lyric typed out as code, under a blinking red cursor.", draw: scenes::codestyle, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Middle },
-    StyleInfo { id: "codestyle-visual", name: "Codestyle Visual", group: "Scenes", about: "Codestyle, with icons beside the words.", draw: scenes::codestyle_visual, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Middle },
-    StyleInfo { id: "branches", name: "Branches", group: "Scenes", about: "A line draws itself, and each word lights a node on it.", draw: scenes::branches, quiet: Quiet::Title, shake: 1.2, fidget: 1.0, room: Room::Low },
-    StyleInfo { id: "web", name: "Web", group: "Scenes", about: "Words strung up across a great web by the spider that runs ahead of them.", draw: web::web, quiet: Quiet::Plain, shake: 1.0, fidget: 0.9, room: Room::Whole },
-    StyleInfo { id: "constellation", name: "Constellation", group: "Scenes", about: "Each line traced across the sky, star by star.", draw: scenes::constellation, quiet: Quiet::Title, shake: 0.8, fidget: 1.0, room: Room::Whole },
-    StyleInfo { id: "record", name: "Record", group: "Magnetic", about: "Words form from the dots of a spinning record, and part around your pointer.", draw: magnetic::record, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Middle },
-    StyleInfo { id: "rose", name: "Magnetic Rose", group: "Magnetic", about: "A rose of tiny dots whose petals snap into the words.", draw: magnetic::rose, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Whole },
-    StyleInfo { id: "messages", name: "Messages", group: "Phone", about: "The song as a message thread, each word lighting as it is sung.", draw: phone::messages, quiet: Quiet::Title, shake: 0.0, fidget: 0.0, room: Room::Whole },
-    StyleInfo { id: "money", name: "Money", group: "Phone", about: "Every line sent as a payment.", draw: phone::money, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Whole },
-    StyleInfo { id: "map", name: "Map", group: "Phone", about: "A walk across the city, one corner per word.", draw: map::map, quiet: Quiet::Own, shake: 1.0, fidget: 0.0, room: Room::Whole },
-    StyleInfo { id: "notifications", name: "Notifications", group: "Phone", about: "Lines stacking up like alerts under the clock.", draw: phone::notifications, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Whole },
-    StyleInfo { id: "karaoke", name: "Karaoke", group: "Lyra", about: "Big lines that fill as they are sung, and glow on the long notes.", draw: extra::karaoke, quiet: Quiet::Plain, shake: 0.0, fidget: 0.8, room: Room::Whole },
-    StyleInfo { id: "neon", name: "Neon", group: "Lyra", about: "A sign flickering on, tube by tube.", draw: extra::neon, quiet: Quiet::Plain, shake: 0.0, fidget: 0.0, room: Room::Middle },
-    StyleInfo { id: "solo", name: "Solo", group: "Lyra", about: "One word at a time, as large as it will go.", draw: extra::solo, quiet: Quiet::Plain, shake: 1.3, fidget: 0.8, room: Room::Low },
-    StyleInfo { id: "caption", name: "Caption", group: "Lyra", about: "One small line near the bottom, for when there is work to do.", draw: extra::caption, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Low },
+    StyleInfo { id: "butter", name: "Butter", group: "Kinetic", about: "Short phrases glide in letter by letter, with icons and a passing light.", draw: butter::draw, quiet: Quiet::Plain, shake: 0.0, fidget: 1.0, room: Room::Middle, camera: 1.0, feel: (0.5, 0.62), suits: &[G::Pop, G::RnB, G::Soul, G::Indie, G::KPop, G::Indian], face: "" },
+    StyleInfo { id: "ship", name: "Ship", group: "Kinetic", about: "Words land one by one on a wall of type that drifts in 3D.", draw: kinetic::ship, quiet: Quiet::Plain, shake: 1.5, fidget: 0.8, room: Room::Whole, camera: 0.6, feel: (0.66, 0.5), suits: &[G::HipHop, G::Rock, G::Electronic, G::Metal], face: "" },
+    StyleInfo { id: "fisheye", name: "Fisheye", group: "Kinetic", about: "A tight stack of three words, bulging through a lens.", draw: kinetic::fisheye, quiet: Quiet::Plain, shake: 0.5, fidget: 0.8, room: Room::Middle, camera: 0.45, feel: (0.74, 0.62), suits: &[G::HipHop, G::Electronic, G::KPop, G::Punk], face: "" },
+    StyleInfo { id: "visual", name: "Visual", group: "Kinetic", about: "A centred stack, with an icon for every word that has one.", draw: kinetic::visual, quiet: Quiet::Plain, shake: 0.0, fidget: 1.0, room: Room::Middle, camera: 1.0, feel: (0.56, 0.78), suits: &[G::Pop, G::KPop, G::Anime, G::Latin, G::Funk, G::Indian], face: "" },
+    StyleInfo { id: "fisheye-visual", name: "Fisheye Visual", group: "Kinetic", about: "Fisheye, with icons beside the words.", draw: kinetic::fisheye_visual, quiet: Quiet::Plain, shake: 0.5, fidget: 0.8, room: Room::Middle, camera: 0.35, feel: (0.7, 0.76), suits: &[G::KPop, G::Pop, G::Anime, G::HipHop], face: "" },
+    StyleInfo { id: "wall", name: "Wall", group: "Kinetic", about: "The whole song on one rising wall, each word turning bold letter by letter.", draw: kinetic::wall, quiet: Quiet::Own, shake: 0.6, fidget: 0.8, room: Room::Whole, camera: 0.7, feel: (0.72, 0.44), suits: &[G::HipHop, G::Rock, G::Metal, G::Punk], face: "sans-light" },
+    StyleInfo { id: "slot-machine", name: "Slot Machine", group: "Kinetic", about: "Three words at a time, dropped in like reels beside a changing icon.", draw: kinetic::slot_machine, quiet: Quiet::Plain, shake: 0.0, fidget: 0.8, room: Room::Low, camera: 0.8, feel: (0.72, 0.78), suits: &[G::Funk, G::Pop, G::KPop, G::Latin, G::Electronic], face: "" },
+    StyleInfo { id: "silk", name: "Silk", group: "Kinetic", about: "Words come into focus where they stand, like a lens finding them.", draw: kinetic::silk, quiet: Quiet::Plain, shake: 0.0, fidget: 0.9, room: Room::Middle, camera: 1.0, feel: (0.26, 0.46), suits: &[G::RnB, G::Soul, G::Folk, G::Ambient, G::Classical, G::Jazz, G::Soundtrack, G::Indian], face: "" },
+    StyleInfo { id: "marquee", name: "Marquee", group: "Portfolio", about: "One endless line rushing past, each word filling in as it reaches the middle.", draw: folio::marquee, quiet: Quiet::Title, shake: 0.5, fidget: 0.6, room: Room::Low, camera: 0.7, feel: (0.82, 0.58), suits: &[G::Electronic, G::HipHop, G::Punk, G::Rock, G::Funk], face: "" },
+    StyleInfo { id: "stretch", name: "Stretch", group: "Portfolio", about: "Elastic type: each new word shoves the others narrow and flat.", draw: folio::stretch, quiet: Quiet::Plain, shake: 0.4, fidget: 0.7, room: Room::Middle, camera: 0.8, feel: (0.76, 0.74), suits: &[G::KPop, G::Pop, G::Electronic, G::Funk, G::Latin], face: "condensed" },
+    StyleInfo { id: "echo", name: "Echo", group: "Portfolio", about: "Outlined copies repeat every move a moment later, and fan out with each word.", draw: folio::echo, quiet: Quiet::Plain, shake: 0.3, fidget: 0.9, room: Room::Whole, camera: 0.9, feel: (0.66, 0.44), suits: &[G::Electronic, G::RnB, G::Indie, G::HipHop, G::Soundtrack], face: "" },
+    StyleInfo { id: "cylinder", name: "Cylinder", group: "Portfolio", about: "Lines wound round a drum that turns to bring each word to the front.", draw: folio::cylinder, quiet: Quiet::Title, shake: 0.6, fidget: 0.0, room: Room::Middle, camera: 0.7, feel: (0.6, 0.56), suits: &[G::Electronic, G::Indie, G::Rock, G::Anime], face: "" },
+    StyleInfo { id: "reveal", name: "Reveal", group: "Portfolio", about: "Large lines that rise from behind an edge, laid out like a magazine.", draw: folio::reveal, quiet: Quiet::Plain, shake: 0.0, fidget: 1.0, room: Room::Whole, camera: 0.9, feel: (0.42, 0.54), suits: &[G::RnB, G::Soul, G::Pop, G::Jazz, G::Country, G::World], face: "serif" },
+    StyleInfo { id: "codestyle", name: "Codestyle", group: "Scenes", about: "The lyric typed out as code, under a blinking red cursor.", draw: scenes::codestyle, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Middle, camera: 0.7, feel: (0.54, 0.42), suits: &[G::Electronic, G::HipHop, G::Indie], face: "mono" },
+    StyleInfo { id: "codestyle-visual", name: "Codestyle Visual", group: "Scenes", about: "Codestyle, with icons beside the words.", draw: scenes::codestyle_visual, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Middle, camera: 0.7, feel: (0.56, 0.56), suits: &[G::Electronic, G::KPop, G::Anime], face: "mono" },
+    StyleInfo { id: "branches", name: "Branches", group: "Scenes", about: "A line draws itself, and each word lights a node on it.", draw: scenes::branches, quiet: Quiet::Title, shake: 1.2, fidget: 1.0, room: Room::Low, camera: 0.8, feel: (0.36, 0.5), suits: &[G::Folk, G::Country, G::Indie, G::World, G::Ambient], face: "" },
+    StyleInfo { id: "web", name: "Web", group: "Scenes", about: "Words strung up across a great web by the spider that runs ahead of them.", draw: web::web, quiet: Quiet::Plain, shake: 1.0, fidget: 0.9, room: Room::Whole, camera: 0.5, feel: (0.56, 0.28), suits: &[G::Metal, G::Rock, G::Punk, G::HipHop, G::Soundtrack], face: "" },
+    StyleInfo { id: "constellation", name: "Constellation", group: "Scenes", about: "Each line traced across the sky, star by star.", draw: scenes::constellation, quiet: Quiet::Title, shake: 0.8, fidget: 1.0, room: Room::Whole, camera: 0.8, feel: (0.24, 0.5), suits: &[G::Folk, G::Ambient, G::Soundtrack, G::Indian, G::Classical, G::Indie, G::Soul], face: "" },
+    StyleInfo { id: "record", name: "Record", group: "Magnetic", about: "Words form from the dots of a spinning record, and part around your pointer.", draw: magnetic::record, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Middle, camera: 0.8, feel: (0.5, 0.62), suits: &[G::Soul, G::Funk, G::Jazz, G::RnB, G::Blues, G::Reggae, G::HipHop], face: "" },
+    StyleInfo { id: "rose", name: "Magnetic Rose", group: "Magnetic", about: "A rose of tiny dots whose petals snap into the words.", draw: magnetic::rose, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Whole, camera: 0.8, feel: (0.3, 0.46), suits: &[G::RnB, G::Latin, G::Indian, G::Classical, G::Soul, G::Folk], face: "" },
+    StyleInfo { id: "messages", name: "Messages", group: "Phone", about: "The song as a message thread, each word lighting as it is sung.", draw: phone::messages, quiet: Quiet::Title, shake: 0.0, fidget: 0.0, room: Room::Whole, camera: 0.6, feel: (0.46, 0.56), suits: &[G::Pop, G::RnB, G::HipHop, G::KPop], face: "" },
+    StyleInfo { id: "money", name: "Money", group: "Phone", about: "Every line sent as a payment.", draw: phone::money, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Whole, camera: 0.6, feel: (0.7, 0.56), suits: &[G::HipHop, G::Latin], face: "" },
+    StyleInfo { id: "map", name: "Map", group: "Phone", about: "A walk across the city, one corner per word.", draw: map::map, quiet: Quiet::Own, shake: 1.0, fidget: 0.0, room: Room::Whole, camera: 0.4, feel: (0.5, 0.6), suits: &[G::HipHop, G::Country, G::World, G::Reggae, G::Latin], face: "" },
+    StyleInfo { id: "notifications", name: "Notifications", group: "Phone", about: "Lines stacking up like alerts under the clock.", draw: phone::notifications, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Whole, camera: 0.6, feel: (0.54, 0.52), suits: &[G::Pop, G::HipHop, G::Electronic], face: "sans-medium" },
+    StyleInfo { id: "karaoke", name: "Karaoke", group: "Lyra", about: "Big lines that fill as they are sung, and glow on the long notes.", draw: extra::karaoke, quiet: Quiet::Plain, shake: 0.0, fidget: 0.8, room: Room::Whole, camera: 0.9, feel: (0.52, 0.68), suits: &[G::Pop, G::KPop, G::Anime, G::Rock, G::Indian, G::Country, G::Latin], face: "" },
+    StyleInfo { id: "neon", name: "Neon", group: "Lyra", about: "A sign flickering on, tube by tube.", draw: extra::neon, quiet: Quiet::Plain, shake: 0.0, fidget: 0.0, room: Room::Middle, camera: 0.8, feel: (0.64, 0.5), suits: &[G::Electronic, G::Latin, G::Funk, G::RnB, G::Jazz, G::Punk], face: "" },
+    StyleInfo { id: "solo", name: "Solo", group: "Lyra", about: "One word at a time, as large as it will go.", draw: extra::solo, quiet: Quiet::Plain, shake: 1.3, fidget: 0.8, room: Room::Low, camera: 1.0, feel: (0.88, 0.48), suits: &[G::Metal, G::Rock, G::HipHop, G::Electronic, G::Punk], face: "" },
+    StyleInfo { id: "caption", name: "Caption", group: "Lyra", about: "One small line near the bottom, for when there is work to do.", draw: extra::caption, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Low, camera: 0.0, feel: (0.3, 0.5), suits: &[], face: "" },
 ];
 
 pub fn index(id: &str) -> usize {
@@ -238,8 +248,13 @@ pub fn awake(f: &Frame, i: usize, lead: f64, stay: f64) -> f32 {
 
 /// The long break after `line`, if there is one: when the dots come, and when they go.
 pub fn pause(song: &Song, line: usize) -> Option<(f64, f64)> {
-    let from = song.lines.get(line)?.end + 2.6;
-    let to = song.lines.get(line + 1)?.start - 0.5;
+    let next = song.lines.get(line + 1).map(|l| l.start).or(song.after)?;
+    long_break(song.lines.get(line)?.end, next)
+}
+
+/// The same between any two times.
+pub fn long_break(over: f64, next: f64) -> Option<(f64, f64)> {
+    let (from, to) = (over + 2.6, next - 0.5);
     (to - from > 3.0).then_some((from, to))
 }
 
@@ -360,7 +375,7 @@ mod tests {
         for n in 0..((to - from) / STEP) as usize {
             let t = from + n as f64 * STEP;
             let m = Moment { t, wall: t, size, clock: "1:32".into(), ..Default::default() };
-            let d = Director::shoot(Canvas::new(&mut text, size.into()), song, &look, &m, 1.0, 0.0);
+            let d = Director::still(&mut text, song, &look, &m);
             let mut now: QuickMap<u64, Seen> = QuickMap::default();
             for s in &d.drew {
                 let q = &d.quads[s.first as usize];
@@ -450,7 +465,7 @@ mod tests {
     fn letters_shake_when_they_stay() {
         let word = |start: f64, text: &str| lyra_core::Word { start, end: start + 0.5, text: text.into(), space_after: true };
         let words = vec![word(1.0, "Hold"), word(1.3, "the"), word(1.6, "summer")];
-        let line = lyra_core::Line { start: 1.0, end: 9.0, words, other_voice: false };
+        let line = lyra_core::Line { start: 1.0, end: 9.0, words, ..Default::default() };
         let track = lyra_core::Track { title: "Held".into(), duration: 20.0, ..Default::default() };
         let song = Song::new(&track, &lyra_core::Lyrics { lines: vec![line], sync: lyra_core::Sync::Word, source: String::new() });
         let mut text = Text::new();
@@ -459,7 +474,7 @@ mod tests {
                 let mut drawn = |fidget: f32| {
                     let look = Look::new(&Settings { fidget, style: s.id.into(), ..Default::default() }, Theme::default());
                     let m = Moment { t, wall: t, size: (1920.0, 1080.0), ..Default::default() };
-                    Director::shoot(crate::Canvas::new(&mut text, m.size.into()), &song, &look, &m, 1.0, 0.0).drew
+                    Director::still(&mut text, &song, &look, &m).drew
                 };
                 let (still, moved) = (drawn(0.0), drawn(fidget));
                 assert_eq!(still.len(), moved.len());
@@ -542,9 +557,8 @@ mod tests {
         let mut text = Text::new();
         for (i, s) in STYLES.iter().enumerate().filter(|(_, s)| s.room != Room::Whole) {
             let settings = Settings { style: s.id.into(), motion_blur: false, ..Default::default() };
-            let mut look = Look::new(&settings, Theme::default());
+            let look = Look::new(&settings, Theme::default()).on_stage(&settings.stage);
             assert_eq!(look.style, i);
-            look.position = crate::stage::place(&settings);
             let (mut high, mut low) = (0, 0);
             const TIMES: usize = 150;
             for k in 0..TIMES {

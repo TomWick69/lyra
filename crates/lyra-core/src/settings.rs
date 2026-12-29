@@ -71,6 +71,37 @@ impl Default for Light {
     }
 }
 
+/// Where the other styles within a song come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pick {
+    /// What suits the song, and that part of it.
+    Fit,
+    /// Only the listener's own list, which is also the one for [`Chain`].
+    Listed,
+    /// Any.
+    Any,
+}
+
+/// Other styles within a song, with a cut from one to the next.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Within {
+    pub on: bool,
+    /// With every new verse, chorus or bridge.
+    pub verses: bool,
+    /// Whenever another voice takes over.
+    pub singers: bool,
+    pub pick: Pick,
+    /// How far the camera goes from one to the next: 0 is little more than a fade.
+    pub moves: f32,
+}
+
+impl Default for Within {
+    fn default() -> Self {
+        Within { on: true, verses: true, singers: true, pick: Pick::Fit, moves: 0.7 }
+    }
+}
+
 /// What is behind the lyrics on the stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Backdrop {
@@ -139,6 +170,8 @@ pub struct Settings {
     pub style: String,
     /// Whether another style comes with the next song.
     pub chain: Chain,
+    /// Whether others come within a song.
+    pub within: Within,
     pub font: String,
     pub size: f32,
     /// Where the lyrics sit, as a share of the screen.
@@ -149,7 +182,9 @@ pub struct Settings {
     pub secondary: Rgb,
     pub icons: bool,
     pub motion_blur: bool,
-    /// How unsteady the camera is in the styles that have one, 0 to 1.
+    /// How much the camera moves around the words, 0 to 1.
+    pub camera: f32,
+    /// How unsteady it is in the styles that have one, 0 to 1.
     pub shake: f32,
     /// How restless letters become when they stay up long, 0 to 1.
     pub fidget: f32,
@@ -198,6 +233,7 @@ impl Default for Settings {
             lyrics: true,
             style: "butter".into(),
             chain: Chain::default(),
+            within: Within::default(),
             font: "sans".into(),
             size: 1.0,
             position: (0.5, 0.5),
@@ -207,6 +243,7 @@ impl Default for Settings {
             secondary: Rgb::hex(0xc24b49),
             icons: true,
             motion_blur: true,
+            camera: 0.5,
             shake: 0.5,
             fidget: 0.5,
             shadow: 0.35,
@@ -300,7 +337,9 @@ impl Settings {
         let num = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
         self.size = num(self.size, 0.4, 2.2, 1.0);
         self.opacity = num(self.opacity, 0.1, 1.0, 1.0);
+        self.camera = num(self.camera, 0.0, 1.0, 0.5);
         self.shake = num(self.shake, 0.0, 1.0, 0.5);
+        self.within.moves = num(self.within.moves, 0.0, 1.0, 0.7);
         self.fidget = num(self.fidget, 0.0, 1.0, 0.5);
         self.shadow = num(self.shadow, 0.0, 1.0, 0.35);
         self.glow = num(self.glow, 0.0, 1.0, 0.0);
@@ -357,13 +396,15 @@ mod tests {
             r#"{"style":"wall","size":"huge","fps":-3,"new thing":[1],
                 "light":{"motion":"Swirl","speed":0.9,"avoid_taskbar":true},
                 "stage":{"backdrop":"Hologram","clock":false},"hotkeys":7,
-                "chain":{"change":"Backwards","styles":["web","rose","web"]},"fidget":3}"#,
+                "chain":{"change":"Backwards","styles":["web","rose","web"]},"fidget":3,
+                "within":{"pick":"Sometimes","singers":false,"moves":-2},"camera":0.9}"#,
         );
         assert_eq!((s.style.as_str(), s.size, s.fps), ("wall", 1.0, 0));
         assert_eq!((s.light.motion, s.light.speed, s.light.taskbar), (LightMotion::MusicSync, 0.9, Taskbar::Beside));
         assert_eq!((s.stage.backdrop, s.stage.clock), (Stage::default().backdrop, false));
         assert_eq!(s.hotkeys, Settings::default().hotkeys);
         assert_eq!((s.chain.change, s.chain.styles, s.fidget), (Change::Never, vec!["web".into(), "rose".into()], 1.0));
+        assert_eq!((s.within, s.camera), (Within { singers: false, moves: 0.0, ..Default::default() }, 0.9));
     }
 
     #[test]

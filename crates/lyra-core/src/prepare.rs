@@ -3,7 +3,7 @@
 
 use crate::icons::{self, Icon};
 use crate::matcher::normalize;
-use crate::model::{Line, Lyrics, Track};
+use crate::model::{Line, Lyrics, Section, Track};
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,6 +24,10 @@ pub struct SongLine {
     pub end: f64,
     pub words: Range<usize>,
     pub other_voice: bool,
+    /// Who sings it, counted from 0 in the order they come in.
+    pub singer: u8,
+    /// The part of the song that begins here, where the source says so.
+    pub opens: Option<Section>,
 }
 
 /// What one screenful of a phrase style shows.
@@ -53,6 +57,13 @@ pub struct Song {
     pub phrases: Vec<Phrase>,
     /// Read from right to left.
     pub rtl: bool,
+    /// In a part of a song: when the line before it was over, and when the one after it begins.
+    pub before: Option<f64>,
+    pub after: Option<f64>,
+    /// And when the whole song is over.
+    pub whole: f64,
+    /// Makes two songs, or two parts of one, move differently.
+    pub luck: usize,
 }
 
 /// Room on a row, in characters; an icon counts for `ICON`.
@@ -94,7 +105,9 @@ impl Song {
                     line: lines.len(),
                 });
             }
-            lines.push(SongLine { start: l.start, end: l.end, words: from..words.len(), other_voice: l.other_voice });
+            // Lyrics kept by an older Lyra know the second voice, but not whose it is.
+            let singer = if l.other_voice { l.singer.max(1) } else { l.singer };
+            lines.push(SongLine { start: l.start, end: l.end, words: from..words.len(), other_voice: l.other_voice, singer, opens: l.opens });
         }
         // The styles count on every word starting after the one before. Where one line runs
         // into the next, its last words come early to make way, and words that share a time
@@ -119,7 +132,31 @@ impl Song {
             }
         }
         let rtl = words.iter().filter(|w| w.text.contains(crate::timing::is_rtl)).count() * 2 > words.len();
-        Song { title: track.title.clone(), artist: track.artist.clone(), words, lines, phrases, rtl }
+        Song { title: track.title.clone(), artist: track.artist.clone(), words, lines, phrases, rtl, ..Default::default() }
+    }
+
+    /// Some of its lines, as if nothing else were sung.
+    pub fn slice(&self, lines: Range<usize>) -> Song {
+        let (first, last) = (&self.lines[lines.start], &self.lines[lines.end - 1]);
+        let words = first.words.start..last.words.end;
+        let back = |r: &Range<usize>| r.start - words.start..r.end - words.start;
+        let mut phrases: Vec<Phrase> = self.phrases.iter().filter(|p| words.contains(&p.rows[0].start)).cloned().collect();
+        phrases.iter_mut().for_each(|p| p.rows.iter_mut().for_each(|r| *r = back(r)));
+        if let Some(p) = phrases.last_mut() {
+            p.leave = p.end.max(p.start) + LINGER;
+        }
+        Song {
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            words: self.words[words.clone()].iter().map(|w| SongWord { line: w.line - lines.start, ..w.clone() }).collect(),
+            lines: self.lines[lines.clone()].iter().map(|l| SongLine { words: back(&l.words), ..l.clone() }).collect(),
+            phrases,
+            rtl: self.rtl,
+            before: lines.start.checked_sub(1).map(|i| self.lines[i].end),
+            after: self.lines.get(lines.end).map(|l| l.start),
+            whole: self.finale(),
+            luck: self.luck + lines.start * 97,
+        }
     }
 
     pub fn line_words(&self, line: usize) -> &[SongWord] {
@@ -136,8 +173,20 @@ impl Song {
         self.words.partition_point(|w| w.start <= t).checked_sub(1)
     }
 
+    /// When its last line is over.
     pub fn end(&self) -> f64 {
         self.lines.last().map_or(0.0, |l| l.end)
+    }
+
+    /// The same for all of the song, if this is only a part.
+    pub fn finale(&self) -> f64 {
+        self.whole.max(self.end())
+    }
+
+    /// When the first line begins, if there is `room` before it for the title.
+    pub fn intro(&self, room: f64) -> Option<f64> {
+        let start = self.lines.first()?.start;
+        (self.before.is_none() && start > room && !self.title.is_empty()).then_some(start)
     }
 
     pub fn line_text(&self, line: usize) -> String {
@@ -276,17 +325,6 @@ fn emphasis(words: &[SongWord], p: &Phrase, title: &[String], index: usize) -> O
     (score > 3.0 || dice < 45).then_some(i)
 }
 
-/// Lines long enough apart that something else could be on screen.
-pub fn gap_after(lines: &[SongLine], i: usize) -> f64 {
-    lines.get(i + 1).map_or(f64::MAX, |n| n.start) - lines[i].end
-}
-
-impl From<&Line> for SongLine {
-    fn from(l: &Line) -> Self {
-        SongLine { start: l.start, end: l.end, words: 0..l.words.len(), other_voice: l.other_voice }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,6 +360,21 @@ mod tests {
         let s = song("[00:01.00]your heart is in my hands", "x");
         assert_eq!(s.phrases.len(), 1);
         assert_eq!(s.phrases[0].rows.len(), 2);
+    }
+
+    #[test]
+    fn a_part_is_a_song_of_its_own() {
+        let s = song("[00:01.00]we folded all the letters into little paper boats\n[00:06.00]and let the river\n[00:08.00]read them\n[00:15.00]hold on", "boats");
+        let p = s.slice(1..3);
+        assert_eq!((p.lines.len(), p.line_text(0), p.line_text(1)), (2, "and let the river".into(), "read them".into()));
+        assert_eq!(p.words.iter().map(|w| w.line).collect::<Vec<_>>(), [0, 0, 0, 0, 1, 1]);
+        assert_eq!(p.phrases.iter().map(|p| p.words()).collect::<Vec<_>>(), [0..4, 4..6]);
+        assert_eq!((p.before, p.after, p.finale()), (Some(s.lines[0].end), Some(15.0), s.end()));
+        assert!(p.intro(4.5).is_none() && song("[00:09.00]hold on", "boats").intro(4.5) == Some(9.0));
+        assert_eq!(p.phrases[1].leave, p.phrases[1].end + LINGER);
+        let all = s.slice(0..4);
+        assert_eq!((all.words.clone(), all.lines.clone(), all.phrases.clone(), all.before, all.after), (s.words.clone(), s.lines.clone(), s.phrases.clone(), None, None));
+        assert_ne!(p.luck, s.luck);
     }
 
     #[test]

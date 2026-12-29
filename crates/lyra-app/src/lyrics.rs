@@ -1,16 +1,20 @@
 //! Finding lyrics: a file of your own, then the cache, then the web.
 
 use lyra_core::matcher::{self, ACCEPT};
-use lyra_core::{parse, timing, versions, Lyrics, Sync, Track};
+use lyra_core::{parse, timing, versions, Facts, Lyrics, Sync, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const AGENT: &str = concat!("Lyra/", env!("CARGO_PKG_VERSION"), " (desktop lyrics)");
 const LRCLIB: &str = "LRCLIB";
 const NETEASE: &str = "NetEase";
+/// Songs that people timed word by word and singer by singer, free for all to use:
+/// github.com/amll-dev/amll-ttml-db. They go by NetEase's numbers.
+const AMLL: &str = "AMLL";
 const YOURS: &str = "Your file";
 
 /// How long to hold out for better word times before showing what there is.
@@ -56,11 +60,16 @@ struct Kept {
     /// How long the song was that they were found for.
     #[serde(default)]
     length: f64,
+    /// Whether its verses and singers were looked for as well, of which Lyra 0.3 knew nothing.
+    #[serde(default)]
+    parts: bool,
 }
 
 /// Asks the lyric sites about a song, with NetEase among them or not. Lyrics that will do
 /// until better ones are there go to the function.
 type Web = fn(&Track, bool, &dyn Fn(Lyrics)) -> Outcome;
+/// Asks what kind of song it is.
+type About = fn(&Track) -> Result<Facts, String>;
 
 pub struct Store {
     pub cache: PathBuf,
@@ -68,6 +77,7 @@ pub struct Store {
     pub own: PathBuf,
     /// Tests bring their own, or none.
     pub web: Option<Web>,
+    pub known: Option<About>,
 }
 
 /// When a file was put where it is. Copying one keeps the time it was last changed, but not
@@ -84,7 +94,7 @@ fn read_file(p: &Path, t: &Track) -> Result<Lyrics, String> {
 
 impl Store {
     pub fn new(data: &Path) -> Store {
-        Store { cache: data.join("cache"), own: data.join("lyrics"), web: Some(web) }
+        Store { cache: data.join("cache"), own: data.join("lyrics"), web: Some(web), known: Some(about) }
     }
 
     /// The listener's files for this song, the one that was put there last first.
@@ -114,7 +124,7 @@ impl Store {
 
     fn keep(&self, t: &Track, l: &Lyrics, chosen: bool) {
         let _ = std::fs::create_dir_all(&self.cache);
-        if let Ok(s) = serde_json::to_string(&Kept { lyrics: l.clone(), chosen, length: t.duration }) {
+        if let Ok(s) = serde_json::to_string(&Kept { lyrics: l.clone(), chosen, length: t.duration, parts: true }) {
             let _ = std::fs::write(self.place(t), s);
         }
     }
@@ -126,6 +136,7 @@ impl Store {
 
     pub fn forget(&self, t: &Track) {
         let _ = std::fs::remove_file(self.place(t));
+        let _ = std::fs::remove_file(self.about_at(t));
     }
 
     /// Forgets what was found for a song, but not what was picked for it.
@@ -182,7 +193,11 @@ impl Store {
             }
         });
         let l = match (found, old) {
-            (Outcome::Found(new), Some(old)) if same_cut(&old) && !better(&new, &old.lyrics) => old.lyrics,
+            // The words and their times stay, but where its parts begin may be news.
+            (Outcome::Found(new), Some(mut old)) if same_cut(&old) && !better(&new, &old.lyrics) => {
+                versions::learn(&mut old.lyrics, &new);
+                old.lyrics
+            }
             (Outcome::Found(new), _) => new,
             (Outcome::None | Outcome::Instrumental, Some(old)) => old.lyrics,
             (Outcome::Offline(_), Some(old)) => return Outcome::Found(old.lyrics),
@@ -190,6 +205,29 @@ impl Store {
         };
         self.keep(t, &l, false);
         Outcome::Found(l)
+    }
+
+    fn about_at(&self, t: &Track) -> PathBuf {
+        self.cache.join(t.key() + ".about.json")
+    }
+
+    /// What is known about a song besides its words. Blocks, too, and is nothing if nobody
+    /// could be asked.
+    pub fn about(&self, t: &Track, wanted: impl Fn() -> bool) -> Option<Facts> {
+        let place = self.about_at(t);
+        let kept = std::fs::read_to_string(&place).ok().and_then(|s| serde_json::from_str::<Facts>(&s).ok());
+        // A new song may not be known on its first day.
+        let lately = || since(&place).and_then(|a| a.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(7 * 86_400));
+        if let Some(f) = kept.filter(|f| *f != Facts::default() || lately()) {
+            return Some(f);
+        }
+        std::thread::sleep(PAUSE);
+        let facts = self.known.filter(|_| wanted())?(t).ok()?;
+        let _ = std::fs::create_dir_all(&self.cache);
+        if let Ok(s) = serde_json::to_string(&facts) {
+            let _ = std::fs::write(place, s);
+        }
+        Some(facts)
     }
 }
 
@@ -199,9 +237,9 @@ const OWN: [&str; 7] = ["lrc", "ttml", "yrc", "txt", "lyricsfile", "yaml", "yml"
 /// Somebody may have timed them since.
 fn stale(k: &Kept, at: Option<SystemTime>) -> bool {
     let days = match k.lyrics.sync {
+        // An older Lyra kept these, and knew fewer places to look.
+        _ if !k.parts => return true,
         Sync::Word => return false,
-        // Lyra 0.1 kept these, and knew fewer places to find word times.
-        _ if k.length <= 0.0 => return true,
         Sync::Line => 7,
         Sync::Plain => 1,
     };
@@ -224,19 +262,22 @@ fn agent() -> ureq::Agent {
 }
 
 fn get(a: &ureq::Agent, url: &str, query: &[(&str, &str)]) -> Result<Value, String> {
-    let mut r = a.get(url);
-    for (k, v) in query {
-        r = r.query(k, v);
+    // NetEase answers some questions only to its own pages.
+    let r = a.get(url).header("Referer", url.split_inclusive('/').take(3).collect::<String>());
+    match fetch(query.iter().fold(r, |r, (k, v)| r.query(k, v)))? {
+        Some(mut body) => body.read_json().map_err(|e| e.to_string()),
+        None => Ok(Value::Null),
     }
-    let mut r = r.call().map_err(|e| e.to_string())?;
-    let status = r.status().as_u16();
-    if status == 404 {
-        return Ok(Value::Null);
+}
+
+/// Nothing if there is no such page.
+fn fetch(r: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Result<Option<ureq::Body>, String> {
+    let r = r.call().map_err(|e| e.to_string())?;
+    match r.status().as_u16() {
+        404 => Ok(None),
+        status if status >= 400 => Err(format!("status {status}")),
+        _ => Ok(Some(r.into_body())),
     }
-    if status >= 400 {
-        return Err(format!("status {status}"));
-    }
-    r.body_mut().read_json().map_err(|e| e.to_string())
 }
 
 fn web(t: &Track, word_sources: bool, early: &dyn Fn(Lyrics)) -> Outcome {
@@ -285,6 +326,7 @@ fn worth(f: &Found) -> f64 {
     f.score
         + match f.lyrics.sync {
             Sync::Word if f.lyrics.source == LRCLIB => 0.12,
+            Sync::Word if f.lyrics.source == AMLL => 0.22,
             Sync::Word => 0.2,
             Sync::Line => 0.05,
             Sync::Plain => -0.25,
@@ -323,6 +365,8 @@ fn settle(mut all: Vec<Found>, t: &Track) -> Option<Lyrics> {
     if let Some(other) = votes.iter().find(|v| best.lyrics.source != LRCLIB && versions::apart(&l, v).is_some()) {
         versions::mend(&mut l, other);
     }
+    // And where its parts begin, or who sings them, may be written down only elsewhere.
+    all.iter().for_each(|o| versions::learn(&mut l, &o.lyrics));
     Some(l)
 }
 
@@ -356,11 +400,16 @@ pub fn search(t: &Track, word_sources: bool) -> Result<Vec<Found>, String> {
     // The library has many of them more than once.
     let mut list: Vec<Found> = Vec::new();
     for f in all {
-        if list.len() < 24 && !list.iter().any(|o| o.lyrics.lines == f.lyrics.lines) {
+        if list.len() < 24 && !list.iter().any(|o| same(&o.lyrics, &f.lyrics)) {
             list.push(f);
         }
     }
     Ok(list)
+}
+
+/// Whether two have the same words at the same times.
+fn same(a: &Lyrics, b: &Lyrics) -> bool {
+    a.lines.len() == b.lines.len() && a.lines.iter().zip(&b.lines).all(|(a, b)| a.words == b.words)
 }
 
 /// The open lyrics library at lrclib.net: every version it has, the one of the right length
@@ -433,58 +482,129 @@ fn lrclib_entry(t: &Track, e: &Value) -> Option<Found> {
         let fits = |l: &Lyrics| versions::apart(w, l).is_some_and(|a| a.by.abs() < 0.5 && a.loose < LOOSE);
         w.sync == Sync::Word && timing::singable(w) && lines.as_ref().is_none_or(fits)
     });
-    let (lyrics, lines) = match (words, lines) {
+    let plain = parse::from_plain(s("plainLyrics"), t.duration.max(track.duration), LRCLIB);
+    let (mut lyrics, mut lines) = match (words, lines) {
         (Some(w), l) => (w, l),
         (None, Some(l)) => (l, None),
-        _ => (parse::from_plain(s("plainLyrics"), t.duration.max(track.duration), LRCLIB)?, None),
+        _ => (plain.clone()?, None),
     };
+    // Mostly only the text without times has blank lines between its verses.
+    if let Some(p) = &plain {
+        [Some(&mut lyrics), lines.as_mut()].into_iter().flatten().for_each(|l| versions::learn(l, p));
+    }
     Some(Found { score: matcher::score(t, &track), track, lyrics, lines })
 }
 
-/// NetEase Cloud Music, for its word times. Also says whether the song is an instrumental.
-fn netease(t: &Track) -> Result<(Vec<Found>, bool), String> {
-    let a = agent();
-    // It turns people away with a friendly status and an unfriendly code.
-    let ask = |url: &str, q: &[(&str, &str)]| {
-        get(&a, url, q).and_then(|v| match v["code"].as_i64() {
-            Some(c) if c != 200 => Err(format!("code {c}")),
-            _ => Ok(v),
-        })
+/// A song NetEase has: how well it fits, its number there, and what it is called.
+type Hit = (f64, String, Track);
+
+/// NetEase turns people away with a friendly status and an unfriendly code.
+fn ask(a: &ureq::Agent, url: &str, q: &[(&str, &str)]) -> Result<Value, String> {
+    get(a, url, q).and_then(|v| match v["code"].as_i64() {
+        Some(c) if c != 200 => Err(format!("code {c}")),
+        _ => Ok(v),
+    })
+}
+
+/// The songs NetEase has that this may be, the likeliest first. Its lyrics and the facts about
+/// it both begin here, and whoever asks second gets the same answer.
+fn hits(t: &Track) -> Result<Vec<Hit>, String> {
+    type Answer = OnceLock<Result<Vec<Hit>, String>>;
+    static LAST: Mutex<Option<(Track, Arc<Answer>)>> = Mutex::new(None);
+    let answer = {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        match &*last {
+            Some((about, a)) if about == t && !matches!(a.get(), Some(Err(_))) => a.clone(),
+            _ => last.insert((t.clone(), Arc::default())).1.clone(),
+        }
     };
-    let title = matcher::clean_title(&t.title);
-    let q = format!("{title} {}", matcher::main_artist(&t.artist));
-    let list = ask("https://music.163.com/api/search/get", &[("s", q.trim()), ("type", "1"), ("limit", "10"), ("offset", "0")])?;
-    let mut songs: Vec<(f64, i64, Track)> = netease_songs(&list)
-        .into_iter()
-        .map(|(id, track)| (matcher::score(t, &track), id, track))
-        .filter(|s| s.0 >= ACCEPT)
-        .collect();
-    songs.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let (mut out, mut silent, mut failed) = (Vec::new(), false, None);
-    for (score, id, track) in songs.into_iter().take(3) {
-        let id = id.to_string();
-        let got = ask(
-            "https://music.163.com/api/song/lyric/v1",
-            &[("id", &id), ("cp", "false"), ("tv", "0"), ("lv", "0"), ("rv", "0"), ("kv", "0"), ("yv", "0"), ("ytv", "0"), ("yrv", "0")],
-        );
-        match got {
-            Ok(v) if no_singing(&v) => silent |= score > 0.9,
-            Ok(v) => {
-                if let Some(lyrics) = netease_lyrics(&v) {
-                    let done = lyrics.sync == Sync::Word;
-                    out.push(Found { track, lyrics, score, lines: None });
-                    if done {
-                        break;
+    let search = || {
+        let title = matcher::clean_title(&t.title);
+        let q = format!("{title} {}", matcher::main_artist(&t.artist));
+        let list = ask(&agent(), "https://music.163.com/api/search/get", &[("s", q.trim()), ("type", "1"), ("limit", "10"), ("offset", "0")])?;
+        let mut songs: Vec<Hit> = netease_songs(&list)
+            .into_iter()
+            .map(|(id, track)| (matcher::score(t, &track), id.to_string(), track))
+            .filter(|s| s.0 >= ACCEPT)
+            .collect();
+        songs.sort_by(|a, b| b.0.total_cmp(&a.0));
+        songs.truncate(3);
+        Ok(songs)
+    };
+    answer.get_or_init(search).clone()
+}
+
+/// NetEase Cloud Music, for its word times, and what others made of the songs it has. Also says
+/// whether the song is an instrumental.
+fn netease(t: &Track) -> Result<(Vec<Found>, bool), String> {
+    let songs = hits(t)?;
+    let a = agent();
+    std::thread::scope(|s| {
+        let by_hand: Vec<_> = songs.iter().map(|song| s.spawn(move || amll(song))).collect();
+        let (mut out, mut silent, mut failed) = (Vec::new(), false, None);
+        for (score, id, track) in &songs {
+            let got = ask(
+                &a,
+                "https://music.163.com/api/song/lyric/v1",
+                &[("id", id), ("cp", "false"), ("tv", "0"), ("lv", "0"), ("rv", "0"), ("kv", "0"), ("yv", "0"), ("ytv", "0"), ("yrv", "0")],
+            );
+            match got {
+                Ok(v) if no_singing(&v) => silent |= *score > 0.9,
+                Ok(v) => {
+                    if let Some(lyrics) = netease_lyrics(&v) {
+                        let done = lyrics.sync == Sync::Word;
+                        out.push(Found { track: track.clone(), lyrics, score: *score, lines: None });
+                        if done {
+                            break;
+                        }
                     }
                 }
+                Err(e) => failed = Some(e),
             }
-            Err(e) => failed = Some(e),
+        }
+        out.extend(by_hand.into_iter().filter_map(|h| h.join().ok()?));
+        match failed {
+            Some(e) if out.is_empty() && !silent => Err(e),
+            _ => Ok((out, silent)),
+        }
+    })
+}
+
+/// The same song as somebody timed it by hand, if anybody has.
+fn amll((score, id, track): &Hit) -> Option<Found> {
+    let quick = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).user_agent(AGENT).http_status_as_error(false).build();
+    let url = format!("https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/ncm-lyrics/{id}.ttml");
+    let text = fetch(ureq::Agent::from(quick).get(url)).ok()??.read_to_string().ok()?;
+    let lyrics = parse::parse_any(&text, AMLL).filter(|l| l.sync == Sync::Word && timing::singable(l))?;
+    Some(Found { track: track.clone(), lyrics, score: *score, lines: None })
+}
+
+/// What NetEase says about a song.
+fn about(t: &Track) -> Result<Facts, String> {
+    let a = agent();
+    for (_, id, _) in hits(t)?.iter().take(2) {
+        let facts = netease_facts(&ask(&a, "https://music.163.com/api/song/play/about/block/page", &[("songId", id)])?);
+        if facts != Facts::default() {
+            return Ok(facts);
         }
     }
-    match failed {
-        Some(e) if out.is_empty() && !silent => Err(e),
-        _ => Ok((out, silent)),
+    Ok(Facts::default())
+}
+
+/// They are on the page about a song, among much else.
+fn netease_facts(v: &Value) -> Facts {
+    let mut facts = Facts::default();
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    for c in list(&v["data"]["blocks"]).iter().flat_map(|b| list(&b["creatives"])) {
+        let names = || list(&c["resources"]).iter().filter_map(|r| r["uiElement"]["mainTitle"]["title"].as_str().map(String::from)).collect();
+        match c["creativeType"].as_str() {
+            Some("songTag") => facts.genres = names(),
+            Some("songBizTag") => facts.moods = names(),
+            Some("bpm") => facts.bpm = c["uiElement"]["textLinks"][0]["text"].as_str().and_then(|b| b.trim().parse().ok()),
+            _ => {}
+        }
     }
+    facts
 }
 
 fn netease_songs(v: &Value) -> Vec<(i64, Track)> {
@@ -606,7 +726,7 @@ mod tests {
 
     fn store(name: &str, web: Option<Web>) -> (Store, PathBuf) {
         let dir = std::env::temp_dir().join(format!("lyra-{name}-{}", std::process::id()));
-        let s = Store { web, ..Store::new(&dir) };
+        let s = Store { web, known: None, ..Store::new(&dir) };
         std::fs::create_dir_all(&s.own).unwrap();
         std::fs::create_dir_all(&s.cache).unwrap();
         (s, dir)
@@ -685,7 +805,9 @@ mod tests {
             assert_eq!(find(&want()), answer(&l.text(), last));
             assert_eq!(find(&want()).0, "", "not every time");
         }
+        // With word times there is only to learn where its parts are, and that once.
         old(&want(), one("other words", Sync::Word));
+        assert_eq!(find(&want()), answer("other words", "other words"));
         assert_eq!(find(&want()), answer("", "other words"));
         old(&want(), one(NO_SINGING, Sync::Line));
         assert_eq!(find(&want()).1, "found again");
@@ -699,6 +821,57 @@ mod tests {
         // Skipped before anyone was asked.
         let t = Track { title: "Skipped".into(), ..want() };
         assert_eq!(text(s.find(&t, true, |_| panic!(), || false)), "None");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn older_lyrics_learn_their_parts() {
+        fn site(t: &Track, _: bool, _: &dyn Fn(Lyrics)) -> Outcome {
+            let mut l = lyrics("x", Sync::Word, 0.4);
+            l.lines[4].opens = Some(lyra_core::Section::Chorus);
+            l.lines[4..].iter_mut().for_each(|l| l.singer = 1);
+            assert_eq!(t.title, "Paper Boats");
+            Outcome::Found(l)
+        }
+        let (s, dir) = store("parts", Some(site));
+        let old = serde_json::json!({"lines": lyrics("x", Sync::Word, 0.0).lines, "sync": "Word", "source": "x", "length": 200.0});
+        std::fs::write(s.place(&want()), old.to_string()).unwrap();
+        for _ in 0..2 {
+            let Outcome::Found(l) = s.find(&want(), true, |l| assert!(!l.voices()), || true) else { panic!() };
+            assert_eq!(l.lines[0].start, 10.0, "its times stay");
+            assert!(l.lines[4].opens.is_some() && l.lines[4].singer == 1 && l.lines[3].singer == 0);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn facts_are_read_and_kept() {
+        let v: Value = serde_json::from_str(
+            r#"{"code":200,"data":{"blocks":[{"code":"OTHER","creatives":[]},{"code":"SONG_PLAY_ABOUT_SONG_BASIC","creatives":[
+                {"creativeType":"songTag","resources":[{"uiElement":{"mainTitle":{"title":"电子-合成器流行"}}},{"uiElement":{"mainTitle":null}}]},
+                {"creativeType":"songBizTag","resources":[{"uiElement":{"mainTitle":{"title":"驾车"}}}]},
+                {"creativeType":"bpm","uiElement":{"textLinks":[{"text":"171"}]}},{"creativeType":"sheet"}]}]}}"#,
+        )
+        .unwrap();
+        let facts = netease_facts(&v);
+        assert_eq!((facts.genres.len(), facts.moods.len(), facts.bpm), (1, 1, Some(171.0)));
+        assert_eq!(netease_facts(&Value::Null), Facts::default());
+        fn known(t: &Track) -> Result<Facts, String> {
+            match t.artist.as_str() {
+                "Offline" => Err("no".into()),
+                _ => Ok(Facts { bpm: Some(120.0), ..Default::default() }),
+            }
+        }
+        let (mut s, dir) = store("facts", None);
+        assert_eq!(s.about(&want(), || true), None);
+        s.known = Some(known);
+        assert_eq!(s.about(&want(), || false), None, "skipped by then");
+        assert_eq!(s.about(&want(), || true).unwrap().bpm, Some(120.0));
+        assert_eq!(s.about(&Track { artist: "Offline".into(), ..want() }, || true), None);
+        s.known = None;
+        assert_eq!(s.about(&want(), || true).unwrap().bpm, Some(120.0), "from the disk");
+        s.forget(&want());
+        assert_eq!(s.about(&want(), || true), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

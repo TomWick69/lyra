@@ -17,7 +17,7 @@ pub struct Feed<'a> {
 
 impl<'a> Feed<'a> {
     pub fn new(song: &'a Song) -> Feed<'a> {
-        Feed { song, titled: !song.title.is_empty() && song.lines.first().is_some_and(|l| l.start > 2.5) }
+        Feed { song, titled: song.intro(2.5).is_some() }
     }
 
     /// The line it is, or nothing for the title.

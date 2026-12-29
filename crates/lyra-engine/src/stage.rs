@@ -3,7 +3,7 @@
 use crate::canvas::{Canvas, Ink, Pose, RectLook};
 use crate::ease::*;
 use crate::frame::{Behind, Scenery};
-use crate::styles::{self, Room, STYLES};
+use crate::styles::{Room, STYLES};
 use crate::text::{FontId, Text};
 use crate::Quad;
 use glam::{vec2, Affine2, Vec2};
@@ -119,24 +119,24 @@ pub struct Scene<'a> {
     pub age: f32,
     /// How much there is of the picture behind, from 0, none, to 1.
     pub art: f32,
+    /// The style before this one, the one that is on, and how far the stage has come, from 0 to
+    /// 1, in making room for the new one.
+    pub styles: (usize, usize, f32),
     pub song: Option<Playing<'a>>,
     /// How to leave.
     pub hint: &'a str,
 }
 
-/// The clock that goes with the settings: a style that needs the whole screen gets the small one.
-fn face_for(s: &Settings) -> Option<ClockFace> {
-    let style = &STYLES[styles::index(&s.style)];
+/// The clock that goes with a style: one that needs the whole screen gets the small one.
+fn face_for(clock: Option<ClockFace>, style: usize) -> Option<ClockFace> {
+    let style = &STYLES[style];
     // Notifications come with a clock of their own.
-    if !s.stage.clock || style.id == "notifications" {
-        return None;
-    }
-    Some(if style.room == Room::Whole { ClockFace::Small } else { s.stage.face })
+    clock.filter(|_| style.id != "notifications").map(|face| if style.room == Room::Whole { ClockFace::Small } else { face })
 }
 
 /// Where the middle of the lyrics goes on the stage, as a share of the screen.
-pub fn place(s: &Settings) -> (f32, f32) {
-    match face_for(s) {
+pub fn place(clock: Option<ClockFace>, style: usize) -> (f32, f32) {
+    match face_for(clock, style) {
         None | Some(ClockFace::Small) => (0.5, 0.5),
         Some(_) => (0.5, 0.58),
     }
@@ -148,6 +148,8 @@ pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
     let mut c = Canvas::new(text, size);
     c.alpha = s.alpha;
     let g = &s.settings.stage;
+    let face = g.clock.then_some(g.face);
+    let (old, new, come) = s.styles;
     let art = if g.backdrop == Backdrop::Black { 0.0 } else { s.art };
     if art > 0.0 {
         let behind = match g.backdrop {
@@ -156,7 +158,9 @@ pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
             _ => Behind::Cover,
         };
         let level = g.opacity * smooth(art);
-        Scenery { behind, blur: g.blur, level, darkness: g.darkness, words: place(s.settings), wall: s.wall }.draw(&mut c);
+        let [a, b] = [old, new].map(|style| place(face, style));
+        let words = (lerp(a.0, b.0, smooth(come)), lerp(a.1, b.1, smooth(come)));
+        Scenery { behind, blur: g.blur, level, darkness: g.darkness, words, wall: s.wall }.draw(&mut c);
     } else {
         c.rect(size * 0.5, size, RectLook::fill(BLACK.a(1.0)));
     }
@@ -166,17 +170,38 @@ pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
     let turn = |period: f64| (s.wall / period).fract() as f32 * TAU;
     let drift = vec2(turn(311.0).sin() * 0.5, turn(433.0).cos() * 0.4) * u;
     c.xf = Affine2::from_translation(drift);
-    if let Some(face) = face_for(s.settings) {
-        let come = out_quart((s.age - 0.1) / 0.9);
-        c.alpha = s.alpha * smooth((s.age - 0.1) / 0.6);
-        let (_, corner) = extent(face);
+    // Where a clock stands, and how high it is.
+    let spot = |face: ClockFace| {
+        let (room, corner) = extent(face);
         let x = if corner { MARGIN * u } else { size.x * 0.5 };
-        clock(&mut c, face, &s.time, vec2(x, (MARGIN - 1.5 * (1.0 - come)) * u), u, &s.theme);
+        let middle = if corner { x + room.x * 0.5 * u } else { x };
+        (vec2(x, MARGIN * u), vec2(middle, (MARGIN + room.y * 0.5) * u), room.y)
+    };
+    let faces = [old, new].map(|style| face_for(face, style));
+    let opens = smooth((s.age - 0.1) / 0.6);
+    let rise = Affine2::from_translation(vec2(0.0, -1.5 * u * (1.0 - out_quart((s.age - 0.1) / 0.9))));
+    if faces[0] == faces[1] || come >= 1.0 {
+        if let Some(face) = faces[1] {
+            c.alpha = s.alpha * opens;
+            c.with(rise, |c| clock(c, face, &s.time, spot(face).0, u, &s.theme));
+        }
+    } else {
+        // One clock turns into the other on its way to where that has to be.
+        let way = in_out(come);
+        let ends = [faces[0].or(faces[1]), faces[1].or(faces[0])].map(|f| spot(f.unwrap_or(ClockFace::Small)));
+        let (middle, high) = (ends[0].1.lerp(ends[1].1, way), lerp(ends[0].2, ends[1].2, way));
+        for (face, much) in [(faces[0], 1.0 - smooth((come - 0.2) / 0.4)), (faces[1], smooth((come - 0.4) / 0.4))] {
+            let Some(face) = face.filter(|_| much > 0.0) else { continue };
+            let (at, own, tall) = spot(face);
+            let to = Affine2::from_translation(middle) * Affine2::from_scale(Vec2::splat(high / tall)) * Affine2::from_translation(-own);
+            c.alpha = s.alpha * opens * much;
+            c.with(rise * to, |c| clock(c, face, &s.time, at, u, &s.theme));
+        }
     }
     if let Some(p) = s.song.as_ref().filter(|_| g.now_playing) {
         c.alpha = s.alpha * smooth((s.age - 0.25) / 0.6);
-        let stays = STYLES[styles::index(&s.settings.style)].room == Room::Middle;
-        playing(&mut c, p, stays, s.age, u, &s.theme);
+        let stays = |style: usize| (STYLES[style].room == Room::Middle) as u8 as f32;
+        playing(&mut c, p, lerp(stays(old), stays(new), smooth(come)), s.age, u, &s.theme);
     }
     c.finish().quads
 }
@@ -482,9 +507,9 @@ fn dial(c: &mut Canvas, t: &Time, at: Vec2, u: f32, ink: Rgb, tint: Rgb) {
 
 /// What is playing, in the lower left corner. Where the lyrics need that room it only
 /// introduces each song, and comes back when the music is paused.
-fn playing(c: &mut Canvas, p: &Playing, stays: bool, open: f32, u: f32, theme: &Theme) {
+fn playing(c: &mut Canvas, p: &Playing, stays: f32, open: f32, u: f32, theme: &Theme) {
     let intro = 1.0 - smooth((p.age.min(open) - 9.0) / 1.2);
-    let a = smooth(p.here) * if stays { 1.0 } else { intro.max(p.paused) };
+    let a = smooth(p.here) * intro.max(p.paused).max(stays);
     if a < 0.004 {
         return;
     }
@@ -571,6 +596,7 @@ mod tests {
             wall: age as f64,
             age,
             art: 1.0,
+            styles: (0, crate::styles::index(&settings.style), 1.0),
             song: Some(song),
             hint: "Press Esc",
         }
