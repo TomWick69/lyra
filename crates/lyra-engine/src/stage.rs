@@ -108,11 +108,13 @@ pub struct Playing<'a> {
     pub paused: f32,
 }
 
-/// How much the lyrics leave to the song in its corner, which depends on their style.
+/// How the lyrics share the stage with the clock and the song, which depends on their style.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
-    /// 1 when the song stays there, and 0 when it is only introduced.
+    /// 1 when the song stays in its corner, and 0 when it is only introduced there.
     song: f32,
+    /// 1 when the words stand free and can make way, and 0 when they are written on something.
+    free: f32,
 }
 
 /// Seconds that a change takes at least.
@@ -120,12 +122,17 @@ const CHANGE: f32 = 0.7;
 
 impl Layout {
     pub fn of(style: usize) -> Layout {
-        Layout { song: STYLES[style].room.leaves_the_corners() as u8 as f32 }
+        let s = &STYLES[style];
+        Layout { song: s.room.leaves_the_corners() as u8 as f32, free: !s.on_something() as u8 as f32 }
+    }
+
+    fn on_the_way(&self, to: &Layout, go: impl Fn(f32, f32) -> f32) -> Layout {
+        Layout { song: go(self.song, to.song), free: go(self.free, to.free) }
     }
 
     /// While one style gives way to another: [`Edit::change`](crate::Edit::change).
     pub fn between((old, new, come): (usize, usize, f32)) -> Layout {
-        Layout { song: lerp(Layout::of(old).song, Layout::of(new).song, come) }
+        Layout::of(old).on_the_way(&Layout::of(new), |a, b| lerp(a, b, come))
     }
 
     /// What there is `dt` seconds later on the way to another one. It keeps up with every change
@@ -133,7 +140,7 @@ impl Layout {
     /// another song, or a style picked by hand.
     pub fn follow(&self, to: &Layout, dt: f32) -> Layout {
         let most = dt / CHANGE;
-        Layout { song: self.song + (to.song - self.song).clamp(-most, most) }
+        self.on_the_way(to, |a, b| a + (b - a).clamp(-most, most))
     }
 }
 
@@ -159,6 +166,67 @@ pub struct Scene<'a> {
     pub song: Option<Playing<'a>>,
     /// How to leave.
     pub hint: &'a str,
+}
+
+impl Scene<'_> {
+    /// How much of a picture there is, with the background that was chosen.
+    fn picture(&self) -> f32 {
+        if self.settings.stage.backdrop == Backdrop::Black { 0.0 } else { self.art }
+    }
+
+    fn face(&self) -> Option<ClockFace> {
+        let g = &self.settings.stage;
+        g.clock.then_some(g.face)
+    }
+
+    /// How much there is of the song's name just now. Where the lyrics need that room it only
+    /// introduces each song, and comes back when the music is paused.
+    fn named(&self) -> f32 {
+        let Some(p) = self.song.as_ref().filter(|_| self.settings.stage.now_playing) else { return 0.0 };
+        let intro = 1.0 - smooth((p.age.min(self.age) - 9.0) / 1.2);
+        smooth((self.age - 0.25) / 0.6) * smooth(p.here) * intro.max(p.paused).max(smooth(self.layout.song))
+    }
+
+    /// How much there is of the line that says how to leave. It shows itself out.
+    fn hinted(&self) -> f32 {
+        if self.hint.is_empty() { 0.0 } else { smooth(self.age / 0.8) * (1.0 - smooth((self.age - 6.0) / 1.5)) }
+    }
+
+    /// Words that stand free melt away on their way past the clock. Those that wait for their
+    /// turn also do around the song's name, or as low as it is, in a style that fills the screen:
+    /// a line is there or it is not. What is sung just now is never cut.
+    fn make_way(&self, lyrics: &mut [Quad]) {
+        let (size, u) = (Vec2::from(self.size), self.size.0.min(self.size.1) / 100.0);
+        let (free, all) = (self.layout.free, 1.0 - smooth(self.layout.song));
+        let (named, hinted) = (self.named(), self.hinted());
+        let (song, soft) = (corner(size), 6.0 * u);
+        let clock = self.face().map(|f| {
+            let [from, to] = spot(f, size);
+            let edge = Vec2::splat(4.0 * u).min((to - from) * 0.5);
+            ([from + edge, to - edge], edge.min_element())
+        });
+        for q in lyrics.iter_mut().filter(|q| q.kind < crate::canvas::RECT) {
+            let mid = q.p.iter().map(|p| vec2(p[0], p[1])).sum::<Vec2>() / 4.0;
+            // From 1 in a place to 0 as far away from it as its edge is soft.
+            let within = |[from, to]: [Vec2; 2], soft: f32| 1.0 - smooth(mid.distance(mid.clamp(from, to)) / soft);
+            // In all styles what is sung is bright, and what waits is dim.
+            let waits = free * (1.0 - smooth((q.color[3].max(q.color2[3]) - 0.6) / 0.2));
+            let mut gone = clock.map_or(0.0, |(at, edge)| free * within(at, edge)).max(waits * (1.0 - all) * named * within(song, soft));
+            // Where the last line that waits ends, which without a song or a hint is off the screen.
+            let end = |top: f32, there: f32| lerp(size.y + soft, top, waits * all * there);
+            let end = end(song[0].y, named).min(end(size.y - (hint_up(size) + 2.0) * u, hinted));
+            if end < size.y + soft {
+                if q.p[0][3] == 0.0 && q.p[1][3] == 0.0 {
+                    // A band with a soft edge, so that it runs through all letters alike.
+                    q.p.iter_mut().zip([0.0, 1.0 / soft, -1e6, end / soft - 0.5]).for_each(|(p, cut)| p[3] = cut);
+                } else {
+                    gone = gone.max(smooth((mid.y - end) / soft + 1.0));
+                }
+            }
+            q.color[3] *= 1.0 - gone;
+            q.color2[3] *= 1.0 - gone;
+        }
+    }
 }
 
 /// What the clock is made of.
@@ -219,14 +287,24 @@ pub fn place(clock: Option<ClockFace>, style: usize) -> (f32, (f32, f32)) {
 /// Where the middle of the lyrics is beneath a large clock, as a share of the screen.
 const LOWER: f32 = 0.58;
 
-/// Everything that goes behind the lyrics.
-pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
+/// The stage with its lyrics. On the way from one style to the next they fly all over the
+/// screen, but never over the clock or the song.
+pub fn draw(text: &mut Text, s: &Scene, lyrics: impl FnOnce(&mut Text) -> Vec<Quad>) -> Vec<Quad> {
+    let mut quads = behind(text, s);
+    let from = quads.len();
+    quads.extend(lyrics(text));
+    s.make_way(&mut quads[from..]);
+    quads.extend(front(text, s));
+    quads
+}
+
+/// The picture behind everything.
+fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
     let size = Vec2::from(s.size);
     let mut c = Canvas::new(text, size);
     c.alpha = s.alpha;
     let g = &s.settings.stage;
-    let face = g.clock.then_some(g.face);
-    let art = if g.backdrop == Backdrop::Black { 0.0 } else { s.art };
+    let art = s.picture();
     if art > 0.0 {
         let behind = match g.backdrop {
             Backdrop::Cover => Behind::Colours,
@@ -234,12 +312,20 @@ pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
             _ => Behind::Cover,
         };
         let level = g.opacity * smooth(art) * (1.0 + 0.4 * s.hit);
-        let words = (0.5, if face.is_none_or(|f| f == ClockFace::Small) { 0.5 } else { LOWER });
+        let words = (0.5, if s.face().is_none_or(|f| f == ClockFace::Small) { 0.5 } else { LOWER });
         Scenery { behind, blur: g.blur, level, darkness: g.darkness, words, wall: s.wall, lean: s.lean }.draw(&mut c);
     } else {
         c.rect(size * 0.5, size, RectLook::fill(BLACK.a(1.0)));
     }
-    c.shadow = 0.2 * art;
+    c.finish().quads
+}
+
+/// The clock and the song.
+fn front(text: &mut Text, s: &Scene) -> Vec<Quad> {
+    let size = Vec2::from(s.size);
+    let mut c = Canvas::new(text, size);
+    let g = &s.settings.stage;
+    c.shadow = 0.2 * s.picture();
     let u = size.min_element() / 100.0;
     // Never quite still, so that nothing is burnt into the screen overnight.
     let turn = |period: f64| (s.wall / period).fract() as f32 * TAU;
@@ -249,24 +335,30 @@ pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
     if let Some(g) = &mut made.glass {
         g.lamp += 1.3 * s.hit;
     }
-    if let Some(face) = face {
+    if let Some(face) = s.face() {
         c.alpha = s.alpha * smooth((s.age - 0.1) / 0.6);
         let rise = Affine2::from_translation(vec2(0.0, -1.5 * u * (1.0 - out_quart((s.age - 0.1) / 0.9))));
         let (_, corner) = extent(face, g.glass);
         let at = vec2(if corner { MARGIN * u } else { size.x * 0.5 }, MARGIN * u);
         c.with(rise, |c| clock(c, face, &s.time, at, u, &made));
     }
-    if let Some(p) = s.song.as_ref().filter(|_| g.now_playing) {
-        c.alpha = s.alpha * smooth((s.age - 0.25) / 0.6);
-        playing(&mut c, p, smooth(s.layout.song), s.age, u, &made);
+    if let Some(p) = &s.song {
+        c.alpha = s.alpha;
+        playing(&mut c, p, s.named(), u, &made);
     }
     c.finish().quads
 }
 
-/// The line at the bottom that says how to leave; it shows itself out.
+/// How far up the hint is, in hundredths of the shorter side. On an upright screen the song is
+/// at the bottom.
+fn hint_up(size: Vec2) -> f32 {
+    if size.x > size.y { MARGIN } else { 18.0 }
+}
+
+/// The line at the bottom that says how to leave.
 pub fn hint(text: &mut Text, s: &Scene) -> Vec<Quad> {
-    let a = s.alpha * smooth(s.age / 0.8) * (1.0 - smooth((s.age - 6.0) / 1.5));
-    if a <= 0.0 || s.hint.is_empty() {
+    let a = s.alpha * s.hinted();
+    if a <= 0.0 {
         return Vec::new();
     }
     let size = Vec2::from(s.size);
@@ -274,9 +366,7 @@ pub fn hint(text: &mut Text, s: &Scene) -> Vec<Quad> {
     let mut c = Canvas::new(text, size);
     c.shadow = 0.6;
     let font = c.text.font("sans-medium");
-    // On an upright screen the song is where this would be.
-    let up = if size.x > size.y { MARGIN } else { 18.0 };
-    c.label(font, s.hint, vec2(size.x * 0.5, size.y - up * u), u * 1.6, 0.5, Ink::new(Rgb::WHITE).alpha(a * 0.62));
+    c.label(font, s.hint, vec2(size.x * 0.5, size.y - hint_up(size) * u), u * 1.6, 0.5, Ink::new(Rgb::WHITE).alpha(a * 0.62));
     c.finish().quads
 }
 
@@ -328,12 +418,18 @@ pub fn warm(text: &mut Text) {
 }
 
 /// Where a clock is on a screen of this size.
-#[cfg(test)]
 pub(crate) fn spot(face: ClockFace, screen: Vec2) -> [Vec2; 2] {
     let u = screen.min_element() / 100.0;
     let (size, corner) = extent(face, true);
     let left = if corner { MARGIN * u } else { (screen.x - size.x * u) * 0.5 };
     [vec2(left, MARGIN * u), vec2(left, MARGIN * u) + size * u]
+}
+
+/// Where the song is: its cover, its names and its line.
+fn corner(screen: Vec2) -> [Vec2; 2] {
+    let u = screen.min_element() / 100.0;
+    let low = vec2(MARGIN * u, screen.y - MARGIN * u);
+    [low - vec2(0.0, 8.8 * u), low + vec2(36.0 * u, 0.0)]
 }
 
 /// The size of a clock, and whether it is measured from its left corner or from its middle.
@@ -703,11 +799,8 @@ fn dial(c: &mut Canvas, t: &Time, at: Vec2, u: f32, made: &Made) {
     c.dot(o, 0.2 * u, BLACK.a(0.8));
 }
 
-/// What is playing, in the lower left corner. Where the lyrics need that room it only
-/// introduces each song, and comes back when the music is paused.
-fn playing(c: &mut Canvas, p: &Playing, stays: f32, open: f32, u: f32, made: &Made) {
-    let intro = 1.0 - smooth((p.age.min(open) - 9.0) / 1.2);
-    let a = smooth(p.here) * intro.max(p.paused).max(stays);
+/// What is playing, in the lower left corner, and `a` of it.
+fn playing(c: &mut Canvas, p: &Playing, a: f32, u: f32, made: &Made) {
     if a < 0.004 {
         return;
     }
@@ -841,6 +934,10 @@ mod tests {
         for m in 0..24 * 60 {
             at(m / 60, m % 60, 0.0).spoken();
         }
+    }
+
+    fn without_lyrics(text: &mut Text, s: &Scene) -> Vec<Quad> {
+        draw(text, s, |_| Vec::new())
     }
 
     /// How much ink there is, and where its middle is.
@@ -982,7 +1079,7 @@ mod tests {
                 let mut s = Settings { style: style.id.into(), ..Default::default() };
                 s.stage.backdrop = backdrop;
                 for age in [0.0, 0.3, 5.0, 60.0] {
-                    let quads = behind(&mut text, &scene(&s, at(13, 32, 10.0), age));
+                    let quads = without_lyrics(&mut text, &scene(&s, at(13, 32, 10.0), age));
                     assert!(quads[0].kind == if backdrop == Backdrop::Black { crate::canvas::RECT } else { crate::canvas::BACKDROP });
                     assert!(quads.iter().all(|q| q.color.iter().chain(q.p.iter().flatten()).all(|v| v.is_finite())));
                 }
@@ -991,8 +1088,59 @@ mod tests {
         // Without any picture there is still a floor to stand on.
         let s = Settings::default();
         let bare = Scene { art: 0.0, song: None, ..scene(&s, at(13, 32, 10.0), 9.0) };
-        assert_eq!(behind(&mut text, &bare)[0].kind, crate::canvas::RECT);
+        assert_eq!(without_lyrics(&mut text, &bare)[0].kind, crate::canvas::RECT);
         assert!(hint(&mut text, &bare).is_empty() && !hint(&mut text, &scene(&s, at(1, 1, 1.0), 2.0)).is_empty());
+    }
+
+    #[test]
+    fn no_word_is_ever_drawn_over_the_clock_or_the_song() {
+        let mut text = Text::new();
+        for (face, glass) in FACES.into_iter().flat_map(|f| [(f, true), (f, false)]) {
+            let mut s = Settings::default();
+            s.stage = Stage { face, glass, ..s.stage };
+            let scene = scene(&s, at(12, 38, 30.0), 9.0);
+            let alone = without_lyrics(&mut text, &scene).len();
+            let mut c = Canvas::new(&mut text, scene.size.into());
+            c.rect(c.size * 0.5, c.size, RectLook::fill(Rgb(0.9, 0.1, 0.7).a(1.0)));
+            let word = c.finish().quads;
+            let quads = draw(&mut text, &scene, |_| word.clone());
+            let at = quads.iter().position(|q| q.color == word[0].color).unwrap();
+            assert!(quads[..at].iter().all(|q| q.kind == crate::canvas::BACKDROP) && quads.len() == alone + 1, "{face:?}, glass {glass}");
+        }
+    }
+
+    #[test]
+    fn words_make_way_for_the_song_and_the_clock_but_never_what_is_sung() {
+        let mut text = Text::new();
+        let s = Settings::default();
+        // How much is left of a letter at a place, in hundredths of the height of the screen.
+        let mut left = |style: &str, age: f32, bright: f32, (x, y): (f32, f32)| {
+            let layout = Layout::of(crate::styles::index(style));
+            let quads = draw(&mut text, &Scene { layout, ..scene(&s, at(13, 32, 10.0), age) }, |text| {
+                let mut c = Canvas::new(text, vec2(1920.0, 1080.0));
+                let font = c.text.font("sans");
+                c.label(font, "o", vec2(x, y) * 10.8, 10.8, 0.5, Ink::new(Rgb(0.9, 0.1, 0.7)).alpha(bright));
+                c.finish().quads
+            });
+            let q = quads.iter().find(|q| q.color[0] == 0.9).unwrap();
+            let [n, m, from, to] = q.p.map(|p| p[3]);
+            let d = q.p.iter().map(|p| vec2(p[0], p[1]).dot(vec2(n, m))).sum::<f32>() / 4.0;
+            let cut = if (n, m) == (0.0, 0.0) { 1.0 } else { sat(d - from + 0.5) * sat(to - d + 0.5) };
+            q.color[3] / bright * cut
+        };
+        let (name, above, beside, clock, beneath) = ((25.0, 91.0), (25.0, 78.0), (120.0, 91.0), (89.0, 14.0), (89.0, 25.0));
+        for style in ["wall", "karaoke", "ship"] {
+            assert_eq!([name, above, beside, clock, beneath].map(|p| left(style, 5.0, 0.5, p)), [0.0, 1.0, 0.0, 0.0, 1.0], "{style}");
+            assert_eq!([name, above, beside, clock, beneath].map(|p| left(style, 5.0, 1.0, p)), [1.0, 1.0, 1.0, 0.0, 1.0], "{style}");
+            // Little by little.
+            assert!((0.2..0.8).contains(&left(style, 5.0, 0.5, (25.0, 83.5))), "{style}");
+            // The name has only introduced the song.
+            assert_eq!([name, beside, clock].map(|p| left(style, 12.0, 0.5, p)), [1.0, 1.0, 0.0], "{style}");
+        }
+        // Here it stays, and the words keep to the middle anyway.
+        assert_eq!([name, beside].map(|p| left("butter", 60.0, 0.5, p)), [0.0, 1.0]);
+        // Half a word on a sign would only look broken.
+        assert_eq!([name, clock].map(|p| left("map", 5.0, 0.5, p)), [1.0, 1.0]);
     }
 
     #[test]
@@ -1003,7 +1151,7 @@ mod tests {
             s.stage = Stage { face, glass, now_playing: false, ..s.stage };
             let mut draw = |old: usize, new: usize, come: f32| {
                 let layout = Layout::between((old, new, come));
-                bytemuck::cast_slice::<Quad, u8>(&behind(&mut text, &Scene { layout, ..scene(&s, at(12, 38, 30.0), 9.0) })).to_vec()
+                bytemuck::cast_slice::<Quad, u8>(&without_lyrics(&mut text, &Scene { layout, ..scene(&s, at(12, 38, 30.0), 9.0) })).to_vec()
             };
             let chosen = draw(0, 0, 1.0);
             for style in 1..STYLES.len() {
@@ -1023,13 +1171,14 @@ mod tests {
                 for k in 0..120 {
                     let want = Layout::between((from, to, cut.come(k as f64 / 60.0 - cut.before())));
                     now = now.follow(&want, 1.0 / 60.0);
-                    assert!((now.song - want.song).abs() < 1e-4, "{} to {}, picture {k}: {now:?}, not {want:?}", STYLES[from].id, STYLES[to].id);
+                    let apart = (now.song - want.song).abs().max((now.free - want.free).abs());
+                    assert!(apart < 1e-4, "{} to {}, picture {k}: {now:?}, not {want:?}", STYLES[from].id, STYLES[to].id);
                 }
                 assert_eq!(now, Layout::of(to));
             }
         }
         // And one that nobody planned is a move, not a jump.
-        let (here, gone) = (Layout { song: 1.0 }, Layout { song: 0.0 });
+        let (here, gone) = (Layout { song: 1.0, free: 1.0 }, Layout { song: 0.0, free: 1.0 });
         assert!(here.follow(&gone, 1.0 / 60.0).song > 0.97 && here.follow(&gone, 1.0) == gone);
     }
 
@@ -1040,7 +1189,7 @@ mod tests {
         let mut letters = |cover: f32, paused: f32| {
             let mut sc = scene(&s, at(1, 1, 1.0), 9.0);
             sc.song = Some(Playing { cover, paused, ..sc.song.unwrap() });
-            behind(&mut text, &sc).iter().filter(|q| q.kind == crate::canvas::GLYPH).count()
+            without_lyrics(&mut text, &sc).iter().filter(|q| q.kind == crate::canvas::GLYPH).count()
         };
         assert_eq!(letters(0.0, 0.0), letters(1.0, 0.0) + 1);
         // The pause sign takes its place.
@@ -1055,7 +1204,7 @@ mod tests {
             let mut sc = scene(&s, at(1, 1, 1.0), 9.0);
             sc.settings = &s;
             sc.song = Some(Playing { title, ..sc.song.unwrap() });
-            let quads = behind(&mut text, &sc);
+            let quads = without_lyrics(&mut text, &sc);
             let far = quads.iter().filter(|q| q.kind == crate::canvas::GLYPH && q.p[0][1] > 900.0 && q.color[3] > 0.02);
             let right = far.map(|q| q.p[1][0]).fold(0.0, f32::max);
             assert!(right > 400.0 && right < 540.0, "{right}");

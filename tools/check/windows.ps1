@@ -222,8 +222,8 @@ foreach ($p in 'styles', 'look', 'light', 'stage', 'settings') {
   Stop-Process -Id $a.Id -Force; Start-Sleep 1
 }
 
-# The other choices for the taskbar, and a stage as it was set in the first version. In one
-# style, as others would paint the place that is looked at.
+# The other choices for the taskbar, a stage as it was set in the first version, and the screen
+# saver. In one style, as others would paint the place that is looked at.
 Change { param($s) $s.light.taskbar = 'Over'; $s.stage.backdrop = 'Black'; $s.within.on = $false }
 $a = Start-Process $lyra -ArgumentList '--tray' -PassThru
 Start-Sleep 5
@@ -233,7 +233,7 @@ Keys @($ctrl, $alt, 0x4B); Start-Sleep 3
 function Black($i) { $c = $i.GetPixel([int]($w*0.25), [int]($h*0.8)); return $c.R -lt 12 -and $c.G -lt 12 -and $c.B -lt 12 }
 Check 'the stage can be black' (Black (See '9-black-stage' { Black $args[0] }))
 Stop-Process -Id $a.Id -Force; Start-Sleep 1
-Change { param($s) $s.within.on = $true; $s.light.taskbar = 'Behind'; $s.stage.backdrop = 'Picture'; $s.stage.picture = "$here\cover.png"; $s.stage.blur = 0; $s.stage.opacity = 1; $s.stage.darkness = 0; $s.stage.face = 'Flip' }
+Change { param($s) $s.light.taskbar = 'Behind'; $s.stage.backdrop = 'Picture'; $s.stage.picture = "$here\cover.png"; $s.stage.blur = 0; $s.stage.opacity = 1; $s.stage.darkness = 0; $s.stage.face = 'Flip' }
 
 $a = Start-Process $lyra -ArgumentList '/s' -PassThru
 Start-Sleep 4
@@ -253,7 +253,7 @@ Get-ChildItem $Out/*.txt | ForEach-Object { "--- $($_.Name)"; Get-Content $_ }
 # though the player hands out the old one for a second, and the old position for a while.
 Stop-Process -Id $music.Id -Force; Start-Sleep 1
 Copy-Item "$here/Lyra - Paper Boats.lrc" "$env:APPDATA/Lyra/lyrics/Lyra - Red Boats.lrc"
-Change { param($s) $s.style = 'visual'; $s.chain.change = 'InOrder'; $s.chain.styles = @('visual', 'karaoke') }
+Change { param($s) $s.within.on = $true; $s.style = 'visual'; $s.chain.change = 'InOrder'; $s.chain.styles = @('visual', 'karaoke') }
 $env:NEXT = 'Red Boats'; $env:NEXT_COVER = "$here/cover-red.png"
 $music = Play 'Paper Boats' 20 11
 $env:NEXT = ''

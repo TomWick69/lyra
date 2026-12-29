@@ -6,7 +6,7 @@
 //! camera=0..1, cover=FILE, picture=FILE, dim=0..1 (the cover's colours behind), beat=0..1,
 //! pointer=X:Y (shares of the screen),
 //! stage=classic|stacked|flip|dial|words|small|none, with backdrop=black|art|cover|picture, blur=0..1,
-//! opacity=0..1, dark=0..1, time=H:M:S, 24h, paused=0..1, solid, thick=0..1
+//! opacity=0..1, dark=0..1, time=H:M:S, 24h, paused=0..1, solid, thick=0..1, hint (how to leave)
 
 use lyra_core::settings::{Backdrop, ClockFace, Stage};
 use lyra_core::{demo, parse, Rgb, Settings, Song, Theme, Track, Vibe};
@@ -158,6 +158,10 @@ fn main() {
                     frame::Scenery::colours(dim.parse().unwrap(), t).draw(&mut c);
                     quads.extend(c.finish().quads);
                 }
+                let words = |text: &mut Text| match style.as_str() {
+                    "edit" => Director::film(text, &[Reel { edit: &edit, t, cut: None }], &look, &m, 1.0),
+                    _ => Director::draw(text, &song, &look, &m, 1.0),
+                };
                 if on_stage.is_some() {
                     let playing = stage::Playing {
                         here: 1.0,
@@ -182,14 +186,13 @@ fn main() {
                         lean: Director::lean(&[Reel { edit: &edit, t, cut: None }], &look, &m),
                         hit: edit.hit(t),
                         song: Some(playing),
-                        hint: "",
+                        hint: if flag("hint") { "Press Esc or click to close.  Space plays and pauses." } else { "" },
                     };
-                    quads.extend(stage::behind(&mut text, &scene));
+                    quads.extend(stage::draw(&mut text, &scene, words));
+                    quads.extend(stage::hint(&mut text, &scene));
+                } else {
+                    quads.extend(words(&mut text));
                 }
-                quads.extend(match style.as_str() {
-                    "edit" => Director::film(&mut text, &[Reel { edit: &edit, t, cut: None }], &look, &m, 1.0),
-                    _ => Director::draw(&mut text, &song, &look, &m, 1.0),
-                });
                 if flag("light") {
                     run.step((1.0 / fps / open) as f32, &lsettings, 0.0, edit.hit(t));
                     let mut c = Canvas::new(&mut text, glam::vec2(w as f32, h as f32));

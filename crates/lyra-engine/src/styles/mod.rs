@@ -94,6 +94,10 @@ impl StyleInfo {
     pub fn dodges(&self) -> bool {
         matches!(self.id, "record" | "rose")
     }
+    /// Its words are written on something, a bubble, a card or a sign, and belong to it.
+    pub fn on_something(&self) -> bool {
+        matches!(self.id, "messages" | "money" | "map" | "notifications" | "caption")
+    }
 }
 
 use Genre as G;

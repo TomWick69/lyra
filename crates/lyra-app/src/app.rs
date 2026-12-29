@@ -746,11 +746,9 @@ impl App {
                 song: (self.song_in > 0.0).then_some(song),
                 hint: if i == 0 { hint } else { "" },
             };
-            let mut quads = if staged { stage::behind(&mut self.text, &scene) } else { Vec::new() };
-            if words {
-                let a = smooth(self.lyrics_in) * if staged { scene.alpha } else { s.opacity };
-                quads.extend(Director::film(&mut self.text, &reels, &look, &moment, a));
-            }
+            let a = smooth(self.lyrics_in) * if staged { scene.alpha } else { s.opacity };
+            let lyrics = |text: &mut Text| if words { Director::film(text, &reels, &look, &moment, a) } else { Vec::new() };
+            let mut quads = if staged { stage::draw(&mut self.text, &scene, lyrics) } else { lyrics(&mut self.text) };
             if lit {
                 let mut c = Canvas::new(&mut self.text, size.into());
                 let beside = !staged && s.light.taskbar == Taskbar::Beside;

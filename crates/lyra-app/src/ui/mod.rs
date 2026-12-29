@@ -680,8 +680,13 @@ impl Cx<'_> {
                 floor: 0.0,
             };
             let reel = edit.as_ref().map(|edit| [Reel { edit, t, cut: None }]);
+            let words = |text: &mut Text| match &reel {
+                _ if !v.words => Vec::new(),
+                Some(reel) => Director::film(text, reel, &v.look, &moment, 1.0),
+                None => Director::draw(text, &song, &v.look, &moment, 1.0),
+            };
             let mut quads = match v.behind {
-                Backing::Stage => lyra_engine::stage::behind(text, &lyra_engine::stage::Scene {
+                Backing::Stage => lyra_engine::stage::draw(text, &lyra_engine::stage::Scene {
                     size: size.into(),
                     alpha: 1.0,
                     settings: &settings,
@@ -695,19 +700,15 @@ impl Cx<'_> {
                     hit,
                     song: Some(playing),
                     hint: "",
-                }),
+                }, words),
                 Backing::Desktop(level) => {
                     let mut c = Canvas::new(text, size);
                     Scenery::colours(level, wall).draw(&mut c);
-                    c.finish().quads
+                    let mut quads = c.finish().quads;
+                    quads.extend(words(text));
+                    quads
                 }
             };
-            if v.words {
-                quads.extend(match &reel {
-                    Some(reel) => Director::film(text, reel, &v.look, &moment, 1.0),
-                    None => Director::draw(text, &song, &v.look, &moment, 1.0),
-                });
-            }
             if v.light {
                 let bar = if staged { None } else { Some(light.taskbar) };
                 let mut c = Canvas::new(text, size);

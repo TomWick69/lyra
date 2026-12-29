@@ -128,7 +128,7 @@ fn main() {
             let scene = stage::Scene {
                 size: SIZE, alpha: 1.0, settings: &settings, theme, time, wall: t, age: 30.0, art: 1.0, layout: stage::Layout::of(0), lean: Default::default(), hit: 0.0, song: Some(song), hint: "",
             };
-            stage::behind(text, &scene)
+            stage::draw(text, &scene, |_| Vec::new())
         });
     }
 }
