@@ -231,7 +231,7 @@ Check 'moving the mouse ends it' $a.HasExited
 Get-ChildItem $Out/*.txt | ForEach-Object { "--- $($_.Name)"; Get-Content $_ }
 
 # One song after another: the style moves on, and the colours are those of the new cover,
-# though the player hands out the old one for a second.
+# though the player hands out the old one for a second, and the old position for a while.
 Stop-Process -Id $music.Id -Force; Start-Sleep 1
 Copy-Item "$here/Lyra - Paper Boats.lrc" "$env:APPDATA/Lyra/lyrics/Lyra - Red Boats.lrc"
 Change { param($s) $s.style = 'visual'; $s.chain.change = 'InOrder'; $s.chain.styles = @('visual', 'karaoke') }
@@ -244,6 +244,7 @@ Agree 'the first song has its colours' (Shot '9-first-song') 45
 Check 'and the style that was on' ((Settings).style -eq 'visual')
 Start-Sleep 13
 Agree 'the next song has its own colours' (Shot '9-next-song') 355
+"the style is $((Settings).style)"
 Check 'and the next style in the list' ((Settings).style -eq 'karaoke')
 Stop-Process -Id $a.Id -Force; Start-Sleep 1
 Change { param($s) $s.chain.change = 'Never' }

@@ -5,7 +5,7 @@
 //!
 //! It prints the buttons Lyra presses. COVER in the environment is a picture file, and NEXT
 //! the title of a song that comes afterwards. Like many players it names that one at once,
-//! and only a second later has its cover, NEXT_COVER.
+//! tells of its position a little later, and only a second later has its cover, NEXT_COVER.
 
 #[cfg(not(windows))]
 fn main() {
@@ -120,6 +120,7 @@ fn main() -> windows::core::Result<()> {
                 if let Some(title) = next.take() {
                     name(&title)?;
                     show.Update()?;
+                    std::thread::sleep(Duration::from_millis(700));
                     late = Some(Instant::now());
                     length = 47.0;
                     (s.position, s.at, s.changed) = (0.0, Instant::now(), true);

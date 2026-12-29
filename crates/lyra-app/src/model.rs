@@ -60,7 +60,7 @@ type Cover = Option<(Arc<Vec<u8>>, Theme)>;
 const COVER_FADE: f32 = 0.9;
 /// Seconds before asking again when nobody could be reached, and the longest they grow to.
 const RETRY: [u64; 2] = [15, 240];
-/// Players can name a new song and still give the length of the last one, for so long.
+/// Players can name a new song and still give the length and position of the last one, for so long.
 const SETTLING: Duration = Duration::from_secs(6);
 /// What did not last this long was skipped, or half a change, and no reason for another style.
 const HEARD: Duration = Duration::from_secs(2);
@@ -381,9 +381,12 @@ impl Model {
                     self.set_song(Song::default());
                     self.look_up();
                 } else {
-                    // On repeat: over, and from the top.
+                    // On repeat: over, and from the top. Unless it has only just come, and was
+                    // near its end by the last song's position.
                     let near_end = self.track.duration > 10.0 && self.clock.position(now) > self.track.duration - 2.5;
-                    if near_end && p.playing && p.position < 2.5 {
+                    if near_end && p.playing && p.position < 2.5 && self.heard.as_ref().is_some_and(|h| now.saturating_duration_since(h.1) > SETTLING) {
+                        // Heard from now on, should another title still be on its way.
+                        self.heard = Some((key, now));
                         self.change_style();
                     }
                     self.clock.report(p.position, p.at, p.playing, now);
@@ -665,7 +668,7 @@ mod tests {
             m.on_player(Event::Playing(Some(playing(title, position, true))));
             m.settings.style.clone()
         };
-        let later = |m: &mut Model| m.heard.as_mut().unwrap().1 -= HEARD * 2;
+        let later = |m: &mut Model| m.heard.as_mut().unwrap().1 -= SETTLING * 2;
         assert_eq!(play(&mut m, "One", 5.0), "butter", "the first song has the style that was on");
         later(&mut m);
         assert_eq!(play(&mut m, "One", 9.0), "butter");
@@ -681,6 +684,7 @@ mod tests {
         assert_eq!(play(&mut m, "Four", 0.0), "rose");
         // The song on repeat, and then only wound back.
         play(&mut m, "Four", 99.0);
+        later(&mut m);
         assert_eq!(play(&mut m, "Four", 0.2), "butter");
         play(&mut m, "Four", 60.0);
         assert_eq!(play(&mut m, "Four", 0.2), "butter");
@@ -693,6 +697,31 @@ mod tests {
             m.follow_demo(now + Duration::from_secs_f64(demo::LENGTH + 1.0));
         }
         assert_eq!(m.settings.style, "wall");
+    }
+
+    /// Players seldom tell of the new title and the new position in one breath.
+    #[test]
+    fn one_song_after_another_is_one_change() {
+        use lyra_core::chain::{Chain, Change};
+        let start = || {
+            let mut m = model();
+            m.settings.chain = Chain { change: Change::InOrder, styles: ["butter", "wall", "rose"].map(String::from).to_vec() };
+            m.on_player(Event::Playing(Some(playing("One", 98.5, true))));
+            m.heard.as_mut().unwrap().1 -= SETTLING * 2;
+            m
+        };
+        let play = |m: &mut Model, title: &str, position: f64| {
+            m.on_player(Event::Playing(Some(playing(title, position, true))));
+            m.settings.style.clone()
+        };
+        // The title first, still with the old song's position.
+        let mut m = start();
+        assert_eq!(play(&mut m, "Two", 99.5), "wall");
+        assert_eq!(play(&mut m, "Two", 0.1), "wall");
+        // The position first, as if the old song began again.
+        let mut m = start();
+        assert_eq!(play(&mut m, "One", 0.1), "wall");
+        assert_eq!(play(&mut m, "Two", 0.3), "wall");
     }
 
     #[test]
