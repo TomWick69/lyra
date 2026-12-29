@@ -59,8 +59,24 @@ pub enum Reply {
 
 type Cover = Option<(Arc<Vec<u8>>, Theme)>;
 
-/// Seconds the colours take from one cover to the next.
-const COVER_FADE: f32 = 0.9;
+/// Seconds one cover takes to give way to the next, or to none.
+pub const COVER_GOES: f32 = 0.9;
+/// Seconds one takes to come where there was none. Until then the colours are nobody's.
+pub const COVER_COMES: f32 = 0.35;
+
+/// The picture that stands for the cover.
+#[derive(Clone, Copy, PartialEq)]
+enum Art {
+    /// A song's own, by its number.
+    Cover(u64),
+    /// For a song that has none, or not yet.
+    Plain,
+    /// The demo's, for the previews, while nothing plays.
+    Demo,
+    /// None that anyone would know of.
+    Lost,
+}
+
 /// Seconds before asking again when nobody could be reached, and the longest they grow to.
 const RETRY: [u64; 2] = [15, 240];
 /// Players can name a new song and still give the length and position of the last one, for so long.
@@ -121,7 +137,7 @@ pub struct Model {
     pub clock: PlaybackClock,
     /// Cover pixels, square, and a number that goes up when they change.
     pub cover: Option<Arc<Vec<u8>>>,
-    pub cover_id: u64,
+    cover_id: u64,
     /// The last cover the player gave, by song. The demo covers it up for a while.
     given: (String, Cover),
     asked: u64,
@@ -130,9 +146,13 @@ pub struct Model {
     picture_from: String,
     pub picture: Option<Picture>,
     pub has_picture: bool,
+    /// The one the GPU has.
+    art: Art,
     theme_from: Theme,
     theme_to: Theme,
     theme_at: Instant,
+    /// Seconds from one to the other.
+    theme_takes: f32,
 
     pub open: Vec<Kind>,
     pub broken: Option<String>,
@@ -195,9 +215,11 @@ impl Model {
             picture_from: String::new(),
             picture: None,
             has_picture: false,
+            art: Art::Lost,
             theme_from: Theme::default(),
             theme_to: Theme::default(),
             theme_at: now,
+            theme_takes: COVER_COMES,
             open: Vec::new(),
             broken: None,
             displays: Vec::new(),
@@ -285,7 +307,7 @@ impl Model {
 
     /// How far the change from the last cover to this one has come, 0 to 1.
     pub fn cover_fade(&self, now: Instant) -> f32 {
-        lyra_engine::ease::smooth(now.saturating_duration_since(self.theme_at).as_secs_f32() / COVER_FADE)
+        lyra_engine::ease::smooth(now.saturating_duration_since(self.theme_at).as_secs_f32() / self.theme_takes)
     }
 
     pub fn cover_theme(&self, now: Instant) -> Theme {
@@ -295,9 +317,34 @@ impl Model {
     fn set_cover(&mut self, new: Cover) {
         let now = Instant::now();
         self.theme_from = self.cover_theme(now);
+        self.theme_takes = if self.cover.is_none() { COVER_COMES } else { COVER_GOES };
         (self.cover, self.theme_to) = new.map_or((None, Theme::default()), |(p, t)| (Some(p), t));
         self.theme_at = now;
         self.cover_id += 1;
+    }
+
+    /// The pictures the GPU is to have for the cover, one after the other, if that has changed:
+    /// the last but one shows through the last until [`Model::cover_fade`] is over. `seen` is
+    /// whether anything of a song is on the screen, even if it is over.
+    pub fn new_covers(&mut self, seen: bool) -> Vec<(Arc<Vec<u8>>, u32)> {
+        let art = match self.cover {
+            Some(_) => Art::Cover(self.cover_id),
+            None if seen || self.has_song() => Art::Plain,
+            None => Art::Demo,
+        };
+        if art == self.art {
+            return Vec::new();
+        }
+        let was = std::mem::replace(&mut self.art, art);
+        let plain = || (Arc::new([46, 40, 42, 255].repeat(4)), 2);
+        let new = match (&self.cover, art) {
+            (Some(pixels), _) => (pixels.clone(), gpu::COVER),
+            (None, Art::Demo) => (Arc::new(demo::cover(gpu::COVER as usize)), gpu::COVER),
+            (None, _) => plain(),
+        };
+        // A song has nothing to do with the picture of the demo, which must not show through.
+        let first = matches!(was, Art::Demo | Art::Lost) && art != Art::Demo && !self.demo;
+        first.then(plain).into_iter().chain([new]).collect()
     }
 
     fn set_track(&mut self, track: Track) {
@@ -540,6 +587,7 @@ impl Model {
     /// The GPU has lost what it was given.
     pub fn picture_lost(&mut self) {
         self.picture_from.clear();
+        self.art = Art::Lost;
     }
 
     pub fn use_picture(&mut self, path: &Path) {
@@ -980,6 +1028,49 @@ mod tests {
         settle(&mut m, |m| m.given.1.as_ref().is_some_and(|c| !Arc::ptr_eq(&c.0, &real)));
         m.stop_demo();
         assert!(!Arc::ptr_eq(m.cover.as_ref().unwrap(), &real) && m.cover.as_ref().unwrap()[2] > 150);
+    }
+
+    #[test]
+    fn a_cover_never_comes_out_of_the_demos() {
+        let mut m = model();
+        let sides = |m: &mut Model, seen: bool| m.new_covers(seen).iter().map(|c| c.1).collect::<Vec<_>>();
+        let (plain, whole) = (2, gpu::COVER);
+        assert_eq!(sides(&mut m, false), [whole], "the demo's, for the previews");
+        assert!(sides(&mut m, false).is_empty(), "once is enough");
+        // A song has a plain one until its own comes, and nothing else shows through that.
+        let p = playing("One", 5.0, true);
+        let key = p.track.key();
+        m.on_player(Event::Playing(Some(p)));
+        assert_eq!(sides(&mut m, true), [plain, plain]);
+        m.on_player(Event::Art(key.clone(), Some(png([200, 40, 40]))));
+        settle(&mut m, |m| m.cover.is_some());
+        assert_eq!(sides(&mut m, true), [whole]);
+        // It goes out plain when the music is over, for as long as there is something to see.
+        m.on_player(Event::Playing(None));
+        assert_eq!(sides(&mut m, true), [plain]);
+        assert_eq!(sides(&mut m, false), [whole]);
+        // Both at once, or on a new graphics device.
+        m.on_player(Event::Playing(Some(playing("One", 5.0, true))));
+        assert!(m.cover.is_some());
+        assert_eq!(sides(&mut m, true), [plain, whole]);
+        m.picture_lost();
+        assert_eq!(sides(&mut m, true), [plain, whole]);
+        // The demo has the very same one.
+        m.on_player(Event::Playing(None));
+        sides(&mut m, false);
+        m.start_demo();
+        assert_eq!(sides(&mut m, true), [whole]);
+    }
+
+    #[test]
+    fn the_first_cover_is_there_sooner() {
+        let mut m = model();
+        let cover = |v: u8| Some((Arc::new(vec![v; 4]), Theme::default()));
+        let after = |m: &Model, secs: f32| m.cover_fade(m.theme_at + Duration::from_secs_f32(secs));
+        m.set_cover(cover(1));
+        assert_eq!((after(&m, 0.0), after(&m, 0.4)), (0.0, 1.0));
+        m.set_cover(cover(2));
+        assert!(after(&m, 0.4) < 0.5 && after(&m, 0.95) == 1.0);
     }
 
     #[test]

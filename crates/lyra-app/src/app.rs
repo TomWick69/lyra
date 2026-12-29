@@ -1,7 +1,7 @@
 //! Everything that runs on the main thread: events in, frames out.
 
 use crate::gfx::Gfx;
-use crate::model::Model;
+use crate::model::{Model, COVER_COMES, COVER_GOES};
 use crate::overlay::{areas, Overlay};
 use crate::player::{self, Command, Event};
 use crate::tray::{spell, Act, Keys, Tray};
@@ -122,7 +122,6 @@ pub struct App {
     warmed: (u64, String),
     parts_warmed: Arc<Edit>,
     demo_warm: bool,
-    cover_id: u64,
     last: Instant,
     /// Pauses with the music, so a paused picture is still.
     wall: f64,
@@ -177,7 +176,6 @@ impl App {
             warmed: Default::default(),
             parts_warmed: Default::default(),
             demo_warm: false,
-            cover_id: u64::MAX,
             last: now,
             wall: 0.0,
             checks: now,
@@ -477,14 +475,8 @@ impl App {
         if let Some(p) = m.picture.take() {
             e.gpu.set_picture(&p);
         }
-        if m.cover_id != self.cover_id {
-            self.cover_id = m.cover_id;
-            let side = lyra_engine::gpu::COVER;
-            match &m.cover {
-                Some(px) => e.gpu.set_cover(px, side),
-                None if m.has_song() => e.gpu.set_cover(&[46, 40, 42, 255].repeat(4), 2),
-                None => e.gpu.set_cover(&demo::cover(side as usize), side),
-            }
+        for (pixels, side) in m.new_covers(self.stage.is_some() || self.lyrics_in > 0.0) {
+            e.gpu.set_cover(&pixels, side);
         }
     }
 
@@ -504,7 +496,6 @@ impl App {
             let again = Start { tray: !open, demo: false, stage: false, page, ..self.start.clone() };
             let start = std::mem::replace(&mut self.start, again);
             let stage = self.stage.take();
-            self.cover_id = u64::MAX;
             self.model.picture_lost();
             self.warmed = Default::default();
             self.parts_warmed = Default::default();
@@ -604,7 +595,7 @@ impl App {
         // Behind a closed stage there is nothing to fade.
         let gently = |secs: f32| if staged { secs } else { 0.001 };
         toward(&mut self.art_in, art, gently(0.9));
-        toward(&mut self.cover_in, m.cover.is_some(), gently(0.9));
+        toward(&mut self.cover_in, m.cover.is_some(), gently(if m.cover.is_some() { COVER_COMES } else { COVER_GOES }));
         toward(&mut self.song_in, m.has_song(), gently(0.4));
         toward(&mut self.paused_in, !playing, gently(0.25));
 
@@ -633,7 +624,8 @@ impl App {
             // When the last one is not half way, what it brings has hardly been seen.
             let early = self.leaving.as_ref().is_some_and(|l| l.since_middle(now) < 0.0);
             if self.lyrics_in > 0.0 && (jumped || changed) && !early {
-                let cut = if old.round != m.round {
+                // The first words of a song have no others to take the place of.
+                let cut = if old.round != m.round || old.edit.shots.is_empty() {
                     Cut { strength: s.within.moves * 0.7, ..Cut::new(Move::Focus) }
                 } else if jumped {
                     Cut { strength: 0.2, pace: 0.6, ..Cut::new(Move::Focus) }
