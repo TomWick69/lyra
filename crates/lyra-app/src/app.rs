@@ -302,6 +302,10 @@ impl App {
                 self.model.settings.style = STYLES[i].id.into();
                 self.tell(STYLES[i].name);
             }
+            Act::After(change) => {
+                let s = &mut self.model.settings;
+                s.chain.set(change, &s.style);
+            }
             Act::Later => self.nudge(0.1),
             Act::Earlier => self.nudge(-0.1),
             Act::Demo if self.model.demo => self.model.stop_demo(),
@@ -333,6 +337,7 @@ impl App {
 
     fn housekeeping(&mut self, el: &ActiveEventLoop, now: Instant) {
         self.model.save_if_due(false);
+        self.model.follow_demo(now);
         if now >= self.checks {
             self.checks = now + Duration::from_millis(500);
             self.fullscreen = if self.model.settings.hide_in_fullscreen { system::fullscreen_at() } else { None };
@@ -380,7 +385,7 @@ impl App {
                 (_, false) => "Lyra is off".to_string(),
             };
             let tip: String = tip.chars().take(120).collect();
-            let state = format!("{}{}{}{}{tip}", s.on, s.lyrics, s.light.on, s.style);
+            let state = format!("{}{}{}{:?}{}{tip}", s.on, s.lyrics, s.light.on, s.chain.change, s.style);
             if state != self.synced {
                 t.sync(s, &tip);
                 self.synced = state;
@@ -670,7 +675,7 @@ impl App {
                 let [left, top, right, bottom] = if beside { o.taskbar } else { [0.0; 4] };
                 let around = [glam::vec2(left, top), glam::vec2(size.0 - right, size.1 - bottom)];
                 let a = smooth(self.light_in) * if staged { scene.alpha } else { 1.0 };
-                light::draw(&mut c, &s.light, &look.theme, &self.runner, around, a);
+                light::draw(&mut c, &s.light, [&theme, &look.theme], &self.runner, around, a);
                 quads.extend(c.finish().quads);
             }
             if staged {

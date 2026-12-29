@@ -278,14 +278,14 @@ fn bar(ui: &mut Eui, cx: &mut Cx, r: Rect) {
 
 /// Before anything plays: what to do, and whether the players are there.
 fn empty(ui: &mut Eui, cx: &mut Cx, r: Rect) {
-    let look = cx.look();
+    let (look, cover) = (cx.look(), cx.model.cover_theme(cx.now));
     let (wall, mut light) = (cx.wall, cx.model.settings.light.clone());
     light.thickness *= 0.5;
     cx.scene(ui, r, |text, size| {
         let mut c = Canvas::new(text, size);
         Scenery::colours(0.16, wall).draw(&mut c);
         let run = Runner { phase: (wall / 5.0).fract() as f32, level: 0.0, time: (wall % 3600.0) as f32 };
-        lyra_engine::light::draw(&mut c, &light, &look.theme, &run, [glam::Vec2::ZERO, size], 0.7);
+        lyra_engine::light::draw(&mut c, &light, [&cover, &look.theme], &run, [glam::Vec2::ZERO, size], 0.7);
         c.finish().quads
     });
     let mid = r.center();

@@ -333,6 +333,7 @@ fn phrase(f: &Frame, c: &mut Canvas, h: &Hung, mid: Vec2, see: &dyn Fn(Vec2) -> 
                 * about(top, swing);
             c.with(m, |c| {
                 c.scope(7_000_000 + w.word * 4);
+                c.stay(w.word, x);
                 for (k, d) in [-1.0f32, 1.0].into_iter().enumerate() {
                     let held = if d == side { 1.0 } else { 1.0 - smooth(loose / 0.03) };
                     let a = top + vec2(d * grip, 0.0);

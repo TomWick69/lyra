@@ -35,10 +35,11 @@ All of them can be changed in Settings.
 
 - **Players.** Follows Spotify, Apple Music, and other players that use the Windows media controls. Browsers are off until you turn them on. Play, pause, skip, seek, shuffle and repeat work from Lyra's window.
 - **28 styles.** Kinetic: Butter, Ship, Fisheye, Visual, Fisheye Visual, Wall, Slot Machine, Silk. Portfolio, after the type on award-winning designers' sites: Marquee, Stretch, Echo, Cylinder, Reveal. Scenes: Codestyle, Codestyle Visual, Branches, Web, Constellation. Magnetic: Record, Magnetic Rose (both part around your pointer). Phone: Messages, Money, Map, Notifications. Only in Lyra: Karaoke, Neon, Solo, Caption.
-- **Movement with a hand in it.** No two words come and go quite alike, and some leave a little askew. Where the camera moves, it is held rather than bolted down; a slider sets how steady the hand is.
-- **Colour.** Three colours from the album cover for each song, or your own.
+- **Another style after each song.** Put styles in a list and they take turns, song by song, round and round; or let chance pick one, from your list or from them all.
+- **Movement with a hand in it.** No two words come and go quite alike, and some leave a little askew. Where the camera moves, it is held rather than bolted down, and words that stay up long stop standing quite still. A slider for each sets how much.
+- **Colour.** Words and light take the colour the album cover is remembered by, song by song; or choose your own.
 - **Type.** Eight typefaces, or any font installed on the computer. Size, position, shadow, glow, opacity, icons and motion blur.
-- **Edge light.** Flow, music sync (listens to the beat of what is playing) or idle. Cover colours, one colour or a gradient; thickness, glow, brightness and speed. It passes behind the taskbar, or over it, or keeps clear of it.
+- **Edge light.** Flow, music sync (listens to the beat of what is playing) or idle. The cover's colour, that of the words, one of your own or a gradient; thickness, glow, brightness and speed. It passes behind the taskbar, or over it, or keeps clear of it.
 - **Stage.** A full-screen scene like a lock screen: a clock with six faces, the date, what is playing, the light and the lyrics. Behind them the album art, its colours, a picture of your own or plain black, with blur, opacity and darkness to taste. It can also run as the screen saver, and can lock Windows when it closes.
 - **Displays.** Lyrics and light each have a switch per display. Both step aside for full-screen games and films, and while music is paused.
 - **Timing.** Shift lyrics earlier or later for one song or for all of them.

@@ -31,13 +31,15 @@ impl Runner {
     }
 }
 
-/// Runs around the part of the screen from `corner` to `end`.
-pub fn draw(c: &mut Canvas, light: &Light, theme: &Theme, run: &Runner, [corner, end]: [Vec2; 2], alpha: f32) {
+/// Runs around the part of the screen from `corner` to `end`. `cover` has the colours of the
+/// album art, and `words` those the lyrics are in.
+pub fn draw(c: &mut Canvas, light: &Light, [cover, words]: [&Theme; 2], run: &Runner, [corner, end]: [Vec2; 2], alpha: f32) {
     if alpha <= 0.0 {
         return;
     }
     let (a, b): (Rgb, Rgb) = match light.colors {
-        LightColors::Cover => (theme.light_a, theme.light_b),
+        LightColors::Cover => (cover.light_a, cover.light_b),
+        LightColors::Lyrics => (words.light_a, words.light_b),
         LightColors::One => (light.color_a, light.color_a),
         LightColors::Two => (light.color_a, light.color_b),
     };

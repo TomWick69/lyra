@@ -4,7 +4,7 @@
 use lyra_core::Track;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -114,6 +114,83 @@ pub fn tidy(kind: Kind, mut t: Track) -> Track {
     t
 }
 
+/// Players name a new song at once and bring its cover when they have it. Until then many
+/// still hand out the one before, so a cover has to show that it belongs to its song.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Default)]
+struct Covers {
+    key: String,
+    album: String,
+    /// It is on the album of the song before, and so has the same cover.
+    same_album: bool,
+    since: Option<Instant>,
+    /// The next look at what the player has, and the last.
+    next: Option<Instant>,
+    until: Option<Instant>,
+    /// What the player handed out last, and what it was handing out when this song began.
+    seen: Option<Arc<Vec<u8>>>,
+    old: Option<Arc<Vec<u8>>>,
+    /// The song a cover was sent for last, and that cover.
+    sent: Option<(String, Option<Arc<Vec<u8>>>)>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Covers {
+    /// The same cover as before is believed after this long.
+    const STALE: Duration = Duration::from_millis(2500);
+    /// And so is that there is none.
+    const NONE: Duration = Duration::from_secs(4);
+    /// A late one may still come until then.
+    const LATE: Duration = Duration::from_secs(15);
+
+    fn song(&mut self, key: &str, album: &str, now: Instant) {
+        if key == self.key {
+            return;
+        }
+        self.same_album = !album.is_empty() && album == self.album;
+        (self.key, self.album) = (key.into(), album.into());
+        self.old = self.seen.clone();
+        (self.since, self.next, self.until) = (Some(now), Some(now), Some(now + Self::LATE));
+    }
+
+    /// The player says that something about the song is new.
+    fn again(&mut self, now: Instant) {
+        self.next = Some(now);
+        self.until = self.until.max(Some(now + Duration::from_secs(3)));
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        Some(now) >= self.next && Some(now) < self.until
+    }
+
+    /// Given what the player has now, returns a cover worth sending on, or that there is none.
+    fn look(&mut self, bytes: Option<Vec<u8>>, now: Instant) -> Option<Option<Arc<Vec<u8>>>> {
+        let age = self.since.map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
+        self.next = Some(now + Duration::from_millis(if age < Duration::from_secs(4) { 150 } else { 1000 }));
+        let sent = self.sent.as_ref().filter(|s| s.0 == self.key).map(|s| &s.1);
+        let new = match bytes {
+            None if sent.is_some() || age < Self::NONE => return None,
+            None => None,
+            Some(b) => {
+                let b = match self.seen.take().filter(|s| **s == b) {
+                    Some(same) => same,
+                    None => Arc::new(b),
+                };
+                self.seen = Some(b.clone());
+                if sent.is_some_and(|s| s.as_ref() == Some(&b)) {
+                    return None;
+                }
+                if self.old.as_ref() == Some(&b) && !self.same_album && age < Self::STALE {
+                    return None;
+                }
+                Some(b)
+            }
+        };
+        self.sent = Some((self.key.clone(), new.clone()));
+        Some(new)
+    }
+}
+
 /// Starts following players. `wake` is called after every event is sent.
 pub fn start(
     events: Sender<Event>,
@@ -137,17 +214,21 @@ pub fn start(
 }
 
 /// A stand-in player for working on Lyra away from Windows: LYRA_PLAYER=1 plays the demo
-/// song as if Spotify did, and LYRA_PLAYER="Adele|Hello|295|60" a real one from its first minute on.
+/// song as if Spotify did, and LYRA_PLAYER="Adele|Hello|295|60" a real one from its first minute
+/// on. A fifth part names a file with its cover, and with ; between there can be several.
 #[cfg(not(windows))]
 fn pretend(events: Sender<Event>, wake: impl Fn(), commands: std::sync::mpsc::Receiver<Command>) {
-    if let Ok(song) = std::env::var("LYRA_PLAYER") {
-        let parts: Vec<&str> = song.split('|').collect();
+    use std::sync::mpsc::RecvTimeoutError;
+    let list = std::env::var("LYRA_PLAYER").unwrap_or_default();
+    let songs: Vec<Vec<&str>> = list.split(';').filter(|s| !s.is_empty()).map(|s| s.split('|').collect()).collect();
+    let open = |i: usize| {
+        let parts = &songs[i];
         let secs = |i: usize| parts.get(i).and_then(|s| s.parse().ok()).unwrap_or(0.0);
         let track = match parts[..] {
             [artist, title, ..] => Track { artist: artist.into(), title: title.into(), album: String::new(), duration: secs(2) },
             _ => lyra_core::demo::track(),
         };
-        let mut p = Playing {
+        let p = Playing {
             kind: Kind::from_app("spotify"),
             track: tidy(Kind::Spotify, track),
             playing: true,
@@ -157,25 +238,53 @@ fn pretend(events: Sender<Event>, wake: impl Fn(), commands: std::sync::mpsc::Re
             repeat: Some(Repeat::All),
             can_seek: true,
         };
-        let say = |p: &Playing| {
-            let _ = events.send(Event::Playing(Some(p.clone())));
-            wake();
-        };
+        (p, parts.get(4).and_then(|f| std::fs::read(f).ok()).map(Arc::new))
+    };
+    let say = |p: &Playing| {
+        let _ = events.send(Event::Playing(Some(p.clone())));
+        wake();
+    };
+    if !songs.is_empty() {
         let _ = events.send(Event::Open(vec![Kind::Spotify]));
-        say(&p);
-        while let Ok(c) = commands.recv() {
+        let mut i = 0;
+        let start = |i: usize| {
+            let (p, cover) = open(i);
+            say(&p);
+            if cover.is_some() {
+                let _ = events.send(Event::Art(p.track.key(), cover));
+                wake();
+            }
+            p
+        };
+        let mut p = start(i);
+        loop {
+            let left = (p.track.duration - p.position).max(0.0);
+            let ends = p.playing && p.track.duration > 0.0;
+            let c = commands.recv_timeout(if ends { Duration::from_secs_f64(left) } else { Duration::from_secs(3600) });
             let now = Instant::now();
             if p.playing {
                 p.position += now.duration_since(p.at).as_secs_f64();
             }
             p.at = now;
+            let step = match c {
+                Ok(Command::Previous) => songs.len() - 1,
+                Ok(Command::Next) => 1,
+                Err(RecvTimeoutError::Timeout) if ends => 1,
+                Err(RecvTimeoutError::Disconnected) => return,
+                _ => 0,
+            };
+            if step > 0 && songs.len() > 1 {
+                i = (i + step) % songs.len();
+                p = start(i);
+                continue;
+            }
             match c {
-                Command::PlayPause => p.playing ^= true,
-                Command::Shuffle => p.shuffle = p.shuffle.map(|s| !s),
-                Command::Repeat => p.repeat = Some(Repeat::One),
-                Command::Seek(t) => p.position = t,
-                Command::Next | Command::Previous => p.position = 0.0,
-                Command::FollowBrowsers(_) => {}
+                Ok(Command::PlayPause) => p.playing ^= true,
+                Ok(Command::Shuffle) => p.shuffle = p.shuffle.map(|s| !s),
+                Ok(Command::Repeat) => p.repeat = Some(Repeat::One),
+                Ok(Command::Seek(t)) => p.position = t,
+                _ if step > 0 => p.position = 0.0,
+                _ => {}
             }
             say(&p);
         }
@@ -187,11 +296,10 @@ fn pretend(events: Sender<Event>, wake: impl Fn(), commands: std::sync::mpsc::Re
 mod windows_media {
     use super::*;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
-    use std::time::Duration;
     use windows::Foundation::TypedEventHandler;
     use windows::Media::Control::*;
     use windows::Media::MediaPlaybackAutoRepeatMode as Mode;
-    use windows::Storage::Streams::DataReader;
+    use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference as Picture};
     use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
     type Manager = GlobalSystemMediaTransportControlsSessionManager;
@@ -248,13 +356,13 @@ mod windows_media {
             Ok(())
         }));
 
-        let mut follow = Follow { browsers, watched: None, last_key: String::new(), art_for: String::new(), art_tries: 0, art: None, open: vec![], stamp: 0, since: Instant::now(), was_playing: false, resumed: None, running: vec![], looked: None, told: None, tx };
+        let mut follow = Follow { browsers, watched: None, last_key: String::new(), covers: Covers::default(), open: vec![], stamp: 0, since: Instant::now(), was_playing: false, resumed: None, running: vec![], looked: None, told: None, tx };
         loop {
             follow.step(&manager, &send);
             let pause = if follow.told.as_ref().is_some_and(|t| t.playing) { 400 } else { 900 };
             match rx.recv_timeout(Duration::from_millis(pause)) {
                 Ok(Msg::Command(c)) => follow.command(&manager, c),
-                Ok(Msg::Details) => follow.look_at_cover_again(),
+                Ok(Msg::Details) => follow.covers.again(Instant::now()),
                 Ok(Msg::Changed) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -262,7 +370,7 @@ mod windows_media {
             while let Ok(m) = rx.try_recv() {
                 match m {
                     Msg::Command(c) => follow.command(&manager, c),
-                    Msg::Details => follow.look_at_cover_again(),
+                    Msg::Details => follow.covers.again(Instant::now()),
                     Msg::Changed => {}
                 }
             }
@@ -273,11 +381,7 @@ mod windows_media {
         browsers: bool,
         watched: Option<(Session, [i64; 3], String)>,
         last_key: String,
-        /// The song whose cover is settled, and how often it was asked for.
-        art_for: String,
-        art_tries: u32,
-        /// The cover sent last, and the song it was for.
-        art: Option<(String, Arc<Vec<u8>>)>,
+        covers: Covers,
         open: Vec<Kind>,
         /// The player's own time stamp on its last position.
         stamp: i64,
@@ -407,16 +511,13 @@ mod windows_media {
             };
             let id = s.SourceAppUserModelId().map(|i| i.to_string()).unwrap_or_default();
             self.watch(&s, &id);
-            let Ok(playing) = self.read(&s, Kind::from_app(&id)) else { return };
+            let Ok((playing, picture)) = self.read(&s, Kind::from_app(&id)) else { return };
             if playing.track.is_empty() {
                 return;
             }
             let key = playing.track.key();
-            if key != self.last_key {
-                self.last_key = key.clone();
-                self.art_tries = 0;
-                self.art_for.clear();
-            }
+            self.last_key.clone_from(&key);
+            self.covers.song(&key, &playing.track.album, Instant::now());
             let same = self.told.as_ref().is_some_and(|t| {
                 (t.playing, t.position, t.shuffle, t.repeat, t.can_seek) == (playing.playing, playing.position, playing.shuffle, playing.repeat, playing.can_seek)
                     && t.kind == playing.kind
@@ -430,38 +531,16 @@ mod windows_media {
                     return;
                 }
             }
-            // Covers often turn up a moment after the title does. Until then some players still
-            // hand out the last song's, which is only right when it stays that way: on one album.
-            if self.art_for != key && self.art_tries < 12 {
-                self.art_tries += 1;
-                match art(&s) {
-                    Ok(bytes) => {
-                        let sent = self.art.as_ref().filter(|a| *a.1 == bytes).map(|a| &a.0);
-                        if sent == Some(&key) {
-                            self.art_for = key;
-                        } else if sent.is_none() || self.art_tries >= 5 {
-                            let bytes = Arc::new(bytes);
-                            self.art_for = key.clone();
-                            self.art = Some((key.clone(), bytes.clone()));
-                            send(Event::Art(key, Some(bytes)));
-                        }
-                    }
-                    Err(_) if self.art_tries == 12 && self.art.as_ref().is_none_or(|a| a.0 != key) => {
-                        self.art_for = key.clone();
-                        send(Event::Art(key, None));
-                    }
-                    Err(_) => {}
+            if self.covers.due(Instant::now()) {
+                let bytes = picture.and_then(|p| load(&p).ok());
+                if let Some(cover) = self.covers.look(bytes, Instant::now()) {
+                    send(Event::Art(key, cover));
                 }
             }
         }
 
-        /// A better cover may have replaced the one that was sent.
-        fn look_at_cover_again(&mut self) {
-            self.art_for.clear();
-            self.art_tries = self.art_tries.min(4);
-        }
-
-        fn read(&mut self, s: &Session, kind: Kind) -> windows::core::Result<Playing> {
+        /// What it plays, with the cover it gives for exactly that.
+        fn read(&mut self, s: &Session, kind: Kind) -> windows::core::Result<(Playing, Option<Picture>)> {
             let p = s.TryGetMediaPropertiesAsync()?.join()?;
             let info = s.GetPlaybackInfo()?;
             let line = s.GetTimelineProperties()?;
@@ -494,7 +573,7 @@ mod windows_media {
             self.was_playing = playing;
             let at = if let Some(at) = self.resumed { at } else if known { now.checked_sub(Duration::from_secs_f64(age)).unwrap_or(now) } else { self.since };
             let controls = info.Controls()?;
-            Ok(Playing {
+            let playing = Playing {
                 kind,
                 track,
                 playing,
@@ -507,7 +586,8 @@ mod windows_media {
                     _ => Repeat::Off,
                 }),
                 can_seek: controls.IsPlaybackPositionEnabled().unwrap_or(false),
-            })
+            };
+            Ok((playing, p.Thumbnail().ok()))
         }
 
         fn command(&mut self, m: &Manager, c: Command) {
@@ -544,8 +624,8 @@ mod windows_media {
         }
     }
 
-    fn art(s: &Session) -> windows::core::Result<Vec<u8>> {
-        let stream = s.TryGetMediaPropertiesAsync()?.join()?.Thumbnail()?.OpenReadAsync()?.join()?;
+    fn load(p: &Picture) -> windows::core::Result<Vec<u8>> {
+        let stream = p.OpenReadAsync()?.join()?;
         let size = stream.Size()?.min(16 << 20) as u32;
         if size == 0 {
             return Err(windows::core::Error::empty());
@@ -575,6 +655,54 @@ mod tests {
         assert_eq!(Kind::from_app("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"), Kind::Other);
         assert_eq!(Kind::from_app("Zen.exe"), Kind::Browser);
         assert_eq!(Kind::from_app("com.sleep.zenmusic"), Kind::Other);
+    }
+
+    /// Songs and covers as a player gives them: seconds, song, album, and what it hands out.
+    fn covers(steps: &[(f64, &str, &str, Option<&str>)]) -> Vec<(f64, String, Option<String>)> {
+        let (mut c, begin) = (Covers::default(), Instant::now());
+        let mut sent = Vec::new();
+        for (i, &(from, song, album, bytes)) in steps.iter().enumerate() {
+            let to = steps.get(i + 1).map_or(from + 20.0, |s| s.0);
+            for k in 0..((to - from) / 0.4).ceil() as u32 {
+                let at = from + k as f64 * 0.4;
+                let now = begin + Duration::from_secs_f64(at);
+                c.song(song, album, now);
+                if c.due(now) {
+                    if let Some(new) = c.look(bytes.map(|b| b.into()), now) {
+                        sent.push((at, song.to_string(), new.map(|b| String::from_utf8(b.to_vec()).unwrap())));
+                    }
+                }
+            }
+        }
+        sent
+    }
+
+    #[test]
+    fn a_song_never_keeps_the_cover_of_the_one_before() {
+        let is = |got: &(f64, String, Option<String>), at: f64, song: &str, cover: Option<&str>| {
+            assert!((0.0..1.01).contains(&(got.0 - at)) && got.1 == song && got.2.as_deref() == cover, "{got:?}, not {song} with {cover:?} at {at}");
+        };
+        // It comes a little after the title, as it mostly does.
+        let got = covers(&[(0.0, "a", "", Some("A")), (30.0, "b", "", Some("A")), (30.8, "b", "", Some("B"))]);
+        assert_eq!(got.len(), 2);
+        is(&got[0], 0.0, "a", Some("A"));
+        is(&got[1], 30.8, "b", Some("B"));
+        // Late: the old one was believed by then, and gives way all the same.
+        let got = covers(&[(0.0, "a", "", Some("A")), (30.0, "b", "", Some("A")), (39.0, "b", "", Some("B"))]);
+        assert_eq!(got.len(), 3);
+        is(&got[1], 32.5, "b", Some("A"));
+        is(&got[2], 39.0, "b", Some("B"));
+        // Skipping on before the cover of the one between has come.
+        let got = covers(&[(0.0, "a", "", Some("A")), (30.0, "b", "", Some("A")), (30.4, "c", "", Some("B")), (31.2, "c", "", Some("C"))]);
+        is(got.last().unwrap(), 31.2, "c", Some("C"));
+        // On one album there is nothing to wait for.
+        let got = covers(&[(0.0, "a", "X", Some("A")), (30.0, "b", "X", Some("A"))]);
+        is(&got[1], 30.0, "b", Some("A"));
+        // And a song without one says so.
+        let got = covers(&[(0.0, "a", "", Some("A")), (30.0, "b", "", None), (60.0, "a", "", Some("A"))]);
+        assert_eq!(got.len(), 3);
+        is(&got[1], 34.0, "b", None);
+        is(&got[2], 62.5, "a", Some("A"));
     }
 
     #[test]

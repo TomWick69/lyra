@@ -33,7 +33,7 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
         let skin = cx.skin;
         let mut s = cx.model.settings.clone();
         group(ui, "Colour", |ui| {
-            switch_row(ui, cx, "Match the cover", "Takes three colours from the album art, for every song.", &mut s.match_cover);
+            switch_row(ui, cx, "Match the cover", "The words take the colour of the album art, for every song.", &mut s.match_cover);
             if !s.match_cover {
                 row(ui, "Words", "", 60.0, |ui| swatch(ui, &mut s.lyric));
                 row(ui, "Highlight", "The box that sweeps over a word.", 60.0, |ui| swatch(ui, &mut s.highlight));
@@ -58,6 +58,7 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
             switch_row(ui, cx, "Icons", "Small pictures beside the words that have one.", &mut s.icons);
             switch_row(ui, cx, "Motion blur", "Fast letters smear a little, as on film.", &mut s.motion_blur);
             slide_row(ui, "Camera shake", "An unsteady hand, in the styles where the camera moves.", &mut s.shake, 0.0..=1.0, percent);
+            slide_row(ui, "Letter shake", "Words that stay up for long stop standing quite still, in the styles where it suits them.", &mut s.fidget, 0.0..=1.0, percent);
             slide_row(ui, "Shadow", "Keeps words readable over bright windows.", &mut s.shadow, 0.0..=1.0, percent);
             slide_row(ui, "Glow", "", &mut s.glow, 0.0..=1.0, percent);
             slide_row(ui, "Opacity", "", &mut s.opacity, 0.1..=1.0, percent);

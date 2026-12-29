@@ -502,10 +502,10 @@ pub fn map(f: &Frame, c: &mut Canvas) {
         c.scope(id(26, IVec2::ZERO));
         let pulse = (f.wall * 0.7).fract() as f32;
         c.halo(me, block * (0.2 + 0.6 * pulse), f.theme.highlight.a(0.7 * (1.0 - pulse) * smooth(pulse * 8.0)));
-        c.curve([me, me + looks * block * 0.3, me + looks * block * 0.62], [block * 0.05, block * 0.5], [f.theme.light_b.a(0.75), f.theme.light_b.a(0.0)], 0.0);
+        c.curve([me, me + looks * block * 0.3, me + looks * block * 0.62], [block * 0.05, block * 0.5], [f.theme.light_a.a(0.75), f.theme.light_a.a(0.0)], 0.0);
         c.dot(me + vec2(0.0, block * 0.03), block * 0.18, Rgb(0.0, 0.0, 0.0).a(0.4));
         c.dot(me, block * 0.145 * bounce, WHITE.a(1.0));
-        c.dot(me, block * 0.1 * bounce, f.theme.light_b.a(1.0));
+        c.dot(me, block * 0.1 * bounce, f.theme.light_a.a(1.0));
     });
     let sheet = Sheet::new(f, c);
     signs(f, c, &feet, here as f32 + if here < next { walked(next) } else { 0.0 }, sheet.as_ref());

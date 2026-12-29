@@ -77,6 +77,7 @@ pub fn karaoke(f: &Frame, c: &mut Canvas) {
                 let long = smooth((held - 0.6) / 0.5) * live;
                 let n = shaped.letters.len() as f32;
                 c.scope(w.word);
+                c.stay(w.word, f.since(sw.start) * live);
                 c.word(&shaped, vec2(left + w.text_x, y + height * 0.5 + shaped.cap * 0.5 * em), em, |i, _| {
                     let crest = through * (n + 3.0) - 1.5 - i as f32;
                     let swell = long * (-(crest / 1.5).powi(2)).exp();
@@ -150,7 +151,7 @@ pub fn neon(f: &Frame, c: &mut Canvas) {
                 c.scope(w.word * 2);
                 if let Some((icon, ix)) = w.icon {
                     let on = strike(0);
-                    let col = tube.mix(f.theme.light_a.mix(Rgb::WHITE, 0.35), on);
+                    let col = tube.mix(f.theme.light_b.mix(Rgb::WHITE, 0.45), on);
                     let ink = Ink::new(col).alpha(hung * lerp(0.5, 1.0, on)).glow(0.85 * on * hum);
                     c.icon(icon, vec2(left + ix, y), ICON * em, &Pose::still(ink));
                 }
@@ -160,7 +161,7 @@ pub fn neon(f: &Frame, c: &mut Canvas) {
                 let wash = strike(2) * hung * hum;
                 let mid = vec2(left + w.text_x + shaped.width * em * 0.5, y);
                 let core = vec2(shaped.width * em * 0.36, em * 0.1);
-                c.rect(mid, core, RectLook::fill(f.theme.light_b.a(0.6 * wash)).radius(em).feather(em * 0.95));
+                c.rect(mid, core, RectLook::fill(f.theme.light_a.a(0.6 * wash)).radius(em).feather(em * 0.95));
                 c.word(&shaped, vec2(left + w.text_x, y + shaped.cap * 0.5 * em), em, |k, _| {
                     let on = strike(k + 1);
                     let hot = f.theme.lyric.mix(Rgb::WHITE, 0.5);
@@ -238,6 +239,7 @@ pub fn solo(f: &Frame, c: &mut Canvas) {
             let mut ink = Ink::new(color).alpha(alpha).blur(soft);
             ink.shadow = if sw.emphasis { 0.0 } else { 1.0 };
             c.scope(i * 2 + 1);
+            c.stay(i, x);
             c.word(&shaped, f.center + vec2(-shaped.width * 0.5, shaped.cap * 0.5) * em, em, |_, _| Some(Pose::still(ink)));
         });
     }

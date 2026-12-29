@@ -19,10 +19,15 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
             }, 290.0, |ui| {
                 choice(ui, &skin, &mut l.motion, &[(LightMotion::Flow, "Flow"), (LightMotion::MusicSync, "Music sync"), (LightMotion::Still, "Idle")])
             });
-            row(ui, "Colour", "", 290.0, |ui| {
-                choice(ui, &skin, &mut l.colors, &[(LightColors::Cover, "Cover"), (LightColors::One, "One"), (LightColors::Two, "Gradient")])
+            row(ui, "Colour", match l.colors {
+                LightColors::Cover => "The colour of the album art, for every song.",
+                LightColors::Lyrics => "Whatever colour the words have.",
+                LightColors::One | LightColors::Two => "",
+            }, 290.0, |ui| {
+                let all = [(LightColors::Cover, "Cover"), (LightColors::Lyrics, "Lyrics"), (LightColors::One, "One"), (LightColors::Two, "Gradient")];
+                choice(ui, &skin, &mut l.colors, &all)
             });
-            if l.colors != LightColors::Cover {
+            if matches!(l.colors, LightColors::One | LightColors::Two) {
                 row(ui, if l.colors == LightColors::One { "Light colour" } else { "From" }, "", 60.0, |ui| swatch(ui, &mut l.color_a));
             }
             if l.colors == LightColors::Two {

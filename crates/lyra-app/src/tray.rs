@@ -1,5 +1,6 @@
 //! The icon by the clock, and shortcuts that work in any program.
 
+use lyra_core::chain::Change;
 use lyra_core::Settings;
 
 /// Something the listener asked for, from the tray, a shortcut or the window.
@@ -14,12 +15,21 @@ pub enum Act {
     Later,
     Earlier,
     Style(usize),
+    /// What the style does when a song is over.
+    After(Change),
     Demo,
     /// Asks for a picture to put behind the stage.
     Picture,
     Show,
     Quit,
 }
+
+#[cfg_attr(not(windows), allow(dead_code))]
+const AFTER: [(&str, Change, &str); 3] = [
+    ("after-never", Change::Never, "Keep the style"),
+    ("after-order", Change::InOrder, "The next in my list"),
+    ("after-random", Change::Random, "Surprise me"),
+];
 
 pub fn shortcut(id: &str) -> Option<Act> {
     Some(match id {
@@ -77,6 +87,7 @@ mod win {
         lyrics: CheckMenuItem,
         light: CheckMenuItem,
         styles: Vec<CheckMenuItem>,
+        after: Vec<CheckMenuItem>,
     }
 
     impl Tray {
@@ -98,12 +109,18 @@ mod win {
                 group = info.group;
                 list.append(item).ok()?;
             }
+            let after: Vec<CheckMenuItem> = AFTER.iter().map(|(id, _, name)| CheckMenuItem::with_id(*id, *name, true, false, None)).collect();
+            let then = Submenu::new("After each song", true);
+            for item in &after {
+                then.append(item).ok()?;
+            }
             let menu = Menu::with_items(&[
                 &on,
                 &PredefinedMenuItem::separator(),
                 &lyrics,
                 &light,
                 &list,
+                &then,
                 &MenuItem::with_id("stage", "Open the stage", true, None),
                 &PredefinedMenuItem::separator(),
                 &MenuItem::with_id("show", "Open Lyra", true, None),
@@ -120,9 +137,10 @@ mod win {
                     "stage" => Act::Stage,
                     "show" => Act::Show,
                     "quit" => Act::Quit,
-                    _ => match id.strip_prefix("style-").and_then(|n| n.parse().ok()) {
-                        Some(i) => Act::Style(i),
-                        None => return,
+                    _ => match (AFTER.iter().find(|a| a.0 == id), id.strip_prefix("style-").and_then(|n| n.parse().ok())) {
+                        (Some(a), _) => Act::After(a.1),
+                        (_, Some(i)) => Act::Style(i),
+                        _ => return,
                     },
                 };
                 click(act);
@@ -139,7 +157,7 @@ mod win {
                 .with_icon(picture(true)?)
                 .build()
                 .ok()?;
-            Some(Tray { icon, on, lyrics, light, styles })
+            Some(Tray { icon, on, lyrics, light, styles, after })
         }
 
         /// Makes the ticks match the settings.
@@ -150,6 +168,9 @@ mod win {
             let now = lyra_engine::styles::index(&s.style);
             for (i, item) in self.styles.iter().enumerate() {
                 item.set_checked(i == now);
+            }
+            for (item, (_, change, _)) in self.after.iter().zip(AFTER) {
+                item.set_checked(change == s.chain.change);
             }
             let _ = self.icon.set_icon(picture(s.on));
             let _ = self.icon.set_tooltip(Some(tip));

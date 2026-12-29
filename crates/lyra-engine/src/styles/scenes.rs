@@ -412,6 +412,7 @@ pub fn branches(f: &Frame, c: &mut Canvas) {
         let mood = Mood::of(i);
         c.posed(&tip, p, em, |c| {
             c.scope(300_000 + i);
+            c.stay(i, x);
             if let Some(icon) = sw.icon.filter(|_| f.icons) {
                 let iy = if below { y + em * 0.72 } else { y - (shaped.cap + 0.6) * em };
                 let s = spring(x - 0.06, lerp(200.0, 280.0, own(3)), lerp(12.0, 17.0, own(4)));
@@ -523,6 +524,7 @@ pub fn constellation(f: &Frame, c: &mut Canvas) {
             let y = if under { q.y + em * (0.42 + shaped.cap) } else { q.y - em * 0.42 };
             let step = stagger(sw, shaped.letters.len());
             c.scope(2_000_000 + i);
+            c.stay(i, x);
             if let Some(icon) = sw.icon.filter(|_| f.icons) {
                 let iy = if under { y + em * 0.68 } else { y - (shaped.cap + 0.55) * em };
                 let s = spring(x - 0.1, 200.0, lerp(12.0, 17.0, hash(i, 986)));

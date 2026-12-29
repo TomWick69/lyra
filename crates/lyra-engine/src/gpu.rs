@@ -514,16 +514,23 @@ fn branded(img: &image::RgbaImage) -> Option<(u32, u32, u32)> {
     if img.dimensions() != (300, 300) {
         return None;
     }
-    // Both margins are one flat colour from top to bottom, and the same one.
-    let first = img.get_pixel(4, 4).0;
-    let flat = |x: u32, y: u32| {
-        let p = img.get_pixel(x, y).0;
-        (p[3] < 8 && first[3] < 8) || p.iter().zip(first).all(|(a, b)| a.abs_diff(b) < 10)
+    let same = |a: (u32, u32), b: (u32, u32)| {
+        let (a, b) = (img.get_pixel(a.0, a.1).0, img.get_pixel(b.0, b.1).0);
+        (a[3] < 8 && b[3] < 8) || a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 10)
     };
-    let margins = (0..300).step_by(6).all(|y| [4, 16, 28, 272, 284, 296].into_iter().all(|x| flat(x, y)));
-    // And there is a picture between them.
-    let art = (20..220).step_by(8).any(|y| !flat(150, y) || !flat(90, y) || !flat(210, y));
-    (margins && art).then_some((34, 1, 233))
+    // Both margins are one flat colour from top to bottom, or one that changes on the way down.
+    let margins = |of: fn(u32) -> u32| (0..300).step_by(6).all(|y| [4, 16, 28, 272, 284, 296].iter().all(|&x| same((x, y), (4, of(y)))));
+    let (flat, shaded) = (margins(|_| 4), margins(|y| y));
+    if !flat && !shaded {
+        return None;
+    }
+    // The picture ends where theirs do, and what is behind it goes right through beneath it.
+    let edge = (5..230).step_by(5).filter(|&y| !same((30, y), (37, y)) || !same((263, y), (270, y))).count() > 15;
+    let through = [237, 240].iter().all(|&y| (4..300).step_by(8).all(|x| same((x, y), (4, y))));
+    // Without a logo it is a cover with a plain background, and all of it.
+    let logo = (242..298).any(|y| (60..240).step_by(2).any(|x| !same((x, y), (4, y))));
+    let art = (20..220).step_by(8).any(|y| [90, 150, 210].iter().any(|&x| !same((x, y), (4, y))));
+    (art && logo && if flat { edge || through } else { edge && through }).then_some((34, 1, 233))
 }
 
 /// A picture as RGBA.
@@ -574,13 +581,23 @@ mod tests {
     #[test]
     fn spotify_cards_are_cropped_to_the_cover() {
         let art = |x: u32, y: u32| [200, (x % 200) as u8, (y % 200) as u8, 255];
-        for back in [[0, 0, 0, 0], [24, 24, 24, 255]] {
-            let card = png(|x, y| if (34..267).contains(&x) && (1..234).contains(&y) { art(x, y) } else { back });
-            let px = decode_cover(&card).unwrap();
+        let card = |back: fn(u32) -> [u8; 4], logo: bool| {
+            png(move |x, y| match (x, y) {
+                (34..267, 1..234) => art(x, y),
+                (110..190, 250..284) if logo => [30, 215, 96, 255],
+                _ => back(y),
+            })
+        };
+        for back in [|_| [0, 0, 0, 0], |_| [24, 24, 24, 255], |y| [(y / 3) as u8, 20, 60, 255]] {
+            let px = decode_cover(&card(back, true)).unwrap();
             assert!(px.chunks_exact(4).all(|p| p[0] > 190 && p[3] == 255));
         }
+        let read = |b: &[u8]| branded(&image::load_from_memory(b).unwrap().to_rgba8());
+        // A cover with a plain background is no card, whatever is in the middle of it.
+        assert!(read(&card(|_| [9, 9, 9, 255], false)).is_none());
+        assert!(read(&png(|x, y| if (90..210).contains(&x) && (90..210).contains(&y) { art(x, y) } else { [9, 9, 9, 255] })).is_none());
         // A real cover that fills the picture is left alone, and so is a flat one.
-        assert!(branded(&image::load_from_memory(&png(art)).unwrap().to_rgba8()).is_none());
+        assert!(read(&png(art)).is_none());
         assert!(branded(&image::RgbaImage::from_pixel(300, 300, image::Rgba([9, 9, 9, 255]))).is_none());
     }
 }

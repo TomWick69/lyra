@@ -190,6 +190,25 @@ impl Mood {
     }
 }
 
+/// Three slow, uneven waves from -1 to 1, different for every `id`: nobody holds quite still.
+/// `t` is in seconds.
+pub fn tremble(id: usize, t: f64) -> [f32; 3] {
+    let mut h = (id as u64).wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    let own = |k: usize| ((h >> (k * 10)) & 1023) as f64 / 1024.0;
+    // As good as a sine, and there may be a hundred letters.
+    let wave = |x: f64| {
+        let up = ((x.rem_euclid(1.0) - 0.5).abs() * 4.0 - 1.0) as f32;
+        up * (1.5 - 0.5 * up * up)
+    };
+    std::array::from_fn(|k| {
+        let slow = wave(t * (1.4 + 0.9 * own(k)) + own(k + 3));
+        let quick = wave(t * (4.1 + 1.9 * own((k + 1) % 3)) + own((k + 4) % 6));
+        0.66 * slow + 0.34 * quick
+    })
+}
+
 /// A camera held by hand. It sways a little, and every word that lands knocks it.
 /// `amount` 1 is barely there.
 pub fn handheld(f: &Frame, amount: f32) -> Affine2 {
@@ -231,6 +250,24 @@ mod tests {
                 assert!(p.shift.length() < 0.7 && p.skew.abs() < 0.5);
             }
             assert!(phrase == 0 || Mood::of(phrase - 1).way != m.way);
+        }
+    }
+
+    #[test]
+    fn trembling_is_smooth_and_all_its_own() {
+        for id in 0..60 {
+            let mut last = tremble(id, 7000.0);
+            let mut most = [0.0f32; 3];
+            for i in 1..4000 {
+                let now = tremble(id, 7000.0 + i as f64 / 240.0);
+                for k in 0..3 {
+                    assert!((now[k] - last[k]).abs() < 0.11 && now[k].abs() <= 1.0);
+                    most[k] = most[k].max(now[k].abs());
+                }
+                last = now;
+            }
+            assert!(most.iter().all(|m| *m > 0.6));
+            assert_ne!(tremble(id, 3.0), tremble(id + 1, 3.0));
         }
     }
 

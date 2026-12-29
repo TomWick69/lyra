@@ -1,3 +1,4 @@
+use crate::chain::Chain;
 use crate::palette::Rgb;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,7 +17,10 @@ pub enum LightMotion {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LightColors {
+    /// The album art's, whatever the words have.
     Cover,
+    /// Those of the words.
+    Lyrics,
     One,
     Two,
 }
@@ -133,6 +137,8 @@ pub struct Settings {
     /// Lyrics over the desktop; the light has its own switch.
     pub lyrics: bool,
     pub style: String,
+    /// Whether another style comes with the next song.
+    pub chain: Chain,
     pub font: String,
     pub size: f32,
     /// Where the lyrics sit, as a share of the screen.
@@ -145,6 +151,8 @@ pub struct Settings {
     pub motion_blur: bool,
     /// How unsteady the camera is in the styles that have one, 0 to 1.
     pub shake: f32,
+    /// How restless letters become when they stay up long, 0 to 1.
+    pub fidget: f32,
     /// Soft dark halo, so words stay readable over bright windows.
     pub shadow: f32,
     pub glow: f32,
@@ -189,6 +197,7 @@ impl Default for Settings {
             on: true,
             lyrics: true,
             style: "butter".into(),
+            chain: Chain::default(),
             font: "sans".into(),
             size: 1.0,
             position: (0.5, 0.5),
@@ -199,6 +208,7 @@ impl Default for Settings {
             icons: true,
             motion_blur: true,
             shake: 0.5,
+            fidget: 0.5,
             shadow: 0.35,
             glow: 0.0,
             opacity: 1.0,
@@ -291,6 +301,7 @@ impl Settings {
         self.size = num(self.size, 0.4, 2.2, 1.0);
         self.opacity = num(self.opacity, 0.1, 1.0, 1.0);
         self.shake = num(self.shake, 0.0, 1.0, 0.5);
+        self.fidget = num(self.fidget, 0.0, 1.0, 0.5);
         self.shadow = num(self.shadow, 0.0, 1.0, 0.35);
         self.glow = num(self.glow, 0.0, 1.0, 0.0);
         self.position = (num(self.position.0, 0.05, 0.95, 0.5), num(self.position.1, 0.05, 0.95, 0.5));
@@ -306,6 +317,8 @@ impl Settings {
         if !self.offset.is_finite() {
             self.offset = 0.0;
         }
+        let mut seen = std::collections::BTreeSet::new();
+        self.chain.styles.retain(|s| seen.insert(s.clone()));
         self.song_offsets.retain(|_, v| v.is_finite() && v.abs() > 0.001);
         for (id, _, key) in DEFAULT_HOTKEYS {
             self.hotkeys.entry(id.into()).or_insert_with(|| key.into());
@@ -317,6 +330,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain::Change;
 
     #[test]
     fn round_trip_old_and_damaged_files() {
@@ -342,12 +356,14 @@ mod tests {
         let s = read(
             r#"{"style":"wall","size":"huge","fps":-3,"new thing":[1],
                 "light":{"motion":"Swirl","speed":0.9,"avoid_taskbar":true},
-                "stage":{"backdrop":"Hologram","clock":false},"hotkeys":7}"#,
+                "stage":{"backdrop":"Hologram","clock":false},"hotkeys":7,
+                "chain":{"change":"Backwards","styles":["web","rose","web"]},"fidget":3}"#,
         );
         assert_eq!((s.style.as_str(), s.size, s.fps), ("wall", 1.0, 0));
         assert_eq!((s.light.motion, s.light.speed, s.light.taskbar), (LightMotion::MusicSync, 0.9, Taskbar::Beside));
         assert_eq!((s.stage.backdrop, s.stage.clock), (Stage::default().backdrop, false));
         assert_eq!(s.hotkeys, Settings::default().hotkeys);
+        assert_eq!((s.chain.change, s.chain.styles, s.fidget), (Change::Never, vec!["web".into(), "rose".into()], 1.0));
     }
 
     #[test]

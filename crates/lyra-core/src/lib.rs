@@ -1,5 +1,6 @@
 //! Everything about Lyra that has no pixels and no operating system in it.
 
+pub mod chain;
 pub mod clock;
 pub mod demo;
 pub mod icons;

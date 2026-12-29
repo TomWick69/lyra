@@ -151,6 +151,7 @@ pub fn marquee(f: &Frame, c: &mut Canvas) {
                 let n = shaped.letters.len();
                 let mut at = vec2(left, mid.y + shaped.cap * 0.5 * em);
                 c.scope(620_000_000 + i);
+                c.stay(i, f.since(sw.start));
                 if let Some(ic) = icon(i) {
                     let (on, kick) = sung(f, sw, 0, n);
                     let pose = Pose {
@@ -346,6 +347,7 @@ pub fn stretch(f: &Frame, c: &mut Canvas) {
                 let sw = &song.words[*i];
                 c.scope(630_000_000 + i);
                 let sung = f.since(sw.start - 0.1);
+                c.stay(*i, sung);
                 let width = width * narrow;
                 if width < 0.5 || sung <= 0.0 {
                     continue;
@@ -423,6 +425,7 @@ pub fn echo(f: &Frame, c: &mut Canvas) {
                         let sw = &song.words[w.word];
                         let x = f.since(sw.start - 0.06 + late);
                         c.scope(640_000_000 + w.word * 16 + copy);
+                        c.stay_behind(w.word, x, late);
                         if x <= 0.0 {
                             continue;
                         }
@@ -588,6 +591,7 @@ pub fn reveal(f: &Frame, c: &mut Canvas) {
                     let sw = &song.words[w.word];
                     let x = f.since(sw.start - 0.17);
                     c.scope(660_000_000 + w.word);
+                    c.stay(w.word, x);
                     if x <= 0.0 {
                         continue;
                     }

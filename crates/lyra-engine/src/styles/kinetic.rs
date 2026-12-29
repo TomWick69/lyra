@@ -85,6 +85,7 @@ pub fn ship(f: &Frame, c: &mut Canvas) {
                 let color = base.mix(Rgb::WHITE, hot * 0.45);
                 c.depth = -far * f.size.y * lerp(0.7, 1.0, own(1));
                 c.scope(p.word * 2);
+                c.stay(p.word, after);
                 let ink = Ink::new(color).alpha(smooth(x / 0.1) * fade).blur(far * em * 0.1).weight(0.012);
                 // The impact: squashed for a moment, and a shiver.
                 let ring = if after > 0.0 { (-after * 13.0).exp() * (after * 42.0).cos() } else { 0.0 };
@@ -161,6 +162,7 @@ fn bulge(f: &Frame, c: &mut Canvas, icons: bool) {
         let ink = Ink::new(color).alpha(alpha).weight(near * 0.018);
         let pose = Pose { turn: own(1) * 0.09 * away, skew: own(2) * 0.3 * away, ..Pose::still(ink) };
         c.scope(i);
+        c.stay(i, f.since(song.words[i].start));
         c.posed(&pose, vec2(f.center.x, y), e, |c| {
             if let Some((icon, x)) = p.icon {
                 let since = f.since(song.words[i].start);
@@ -223,6 +225,7 @@ pub fn visual(f: &Frame, c: &mut Canvas) {
                 let sung = 1.0 - smooth(f.since(sw.end + 0.1) / 0.5);
                 let own = |k: usize| hash(w.word, 841 + k);
                 c.scope(w.word * 2);
+                c.stay(w.word, x);
                 if let Some((icon, ix)) = w.icon {
                     // The icon is the event: it springs in and stays lively.
                     let s = spring(x, lerp(210.0, 300.0, own(0)), lerp(12.0, 17.0, own(1)));
@@ -235,6 +238,7 @@ pub fn visual(f: &Frame, c: &mut Canvas) {
                     c.icon(icon, vec2(left + ix, y), ICON * e, &pose);
                 }
                 c.scope(w.word * 2 + 1);
+                c.stay(w.word, x);
                 let step = stagger(sw, w.shaped.letters.len());
                 let shaped = w.shaped.clone();
                 let origin = left + w.text_x;
@@ -279,6 +283,8 @@ pub fn wall(f: &Frame, c: &mut Canvas) {
     let left = f.center.x - width * 0.5;
     let reach = f.size.y * 0.5;
     for l in lo..hi {
+        // Only the words that are looked at, not everything there was.
+        let quiet = 1.0 - smooth((f.since(song.lines[l].end) - 1.0) / 1.5);
         for r in &rows[l - lo] {
             let mid = y + height * 0.5;
             let edge = 1.0 - smooth(((mid - f.center.y).abs() / reach - 0.45) / 0.5);
@@ -288,6 +294,7 @@ pub fn wall(f: &Frame, c: &mut Canvas) {
                 for w in &words {
                     let sw = &song.words[w.word];
                     c.scope(w.word);
+                    c.stay(w.word, f.since(sw.start) * quiet);
                     let n = w.shaped.letters.len().max(1) as f64;
                     let step = ((sw.end - sw.start) / n).min(0.09);
                     let shaped = w.shaped.clone();
@@ -341,6 +348,7 @@ pub fn slot_machine(f: &Frame, c: &mut Canvas) {
         let pose = Pose { turn: own(0) * 0.12 * d, skew: own(1) * 0.55 * d, ..Pose::still(ink) };
         let at = y + a.sin() * height * 0.72;
         c.scope(i);
+        c.stay(i, roll(i));
         // Each reel is seen through its own window.
         c.cut(y - em * 0.61, y + em * 0.61, |c| {
             c.posed(&pose, vec2(left + shaped.width * e * 0.5, at), e, |c| {
@@ -383,6 +391,7 @@ pub fn slot_machine(f: &Frame, c: &mut Canvas) {
                 ..Pose::still(Ink::new(f.theme.secondary).alpha(facing(a, FACE) * alpha * awake(i)))
             };
             c.scope(500_000 + i);
+            c.stay(i, roll(i));
             c.cut(at.y - icon_size * 0.6, at.y + icon_size * 0.6, |c| {
                 c.icon(song.words[i].icon.unwrap(), at + vec2(0.0, a.sin() * icon_size * 0.6), icon_size, &pose)
             });
@@ -438,6 +447,7 @@ pub fn silk(f: &Frame, c: &mut Canvas) {
                 let g = mood.leave(&mut pose, w.word, (mid.x - f.center.x) / (full * 0.5).max(1.0), going);
                 let ink = pose.ink.alpha(lerp(0.2, 1.0, lit) * come).blur((focus * 0.3 + g * 0.34) * em);
                 c.scope(w.word);
+                c.stay(w.word, x);
                 c.posed(&pose, mid, em, |c| {
                     if let Some((icon, ix)) = w.icon {
                         c.icon(icon, vec2(left + ix, y), ICON * em, &Pose::still(ink.paint(f.theme.secondary)));

@@ -160,7 +160,7 @@ fn main() {
                     run.step((1.0 / fps / open) as f32, &lsettings, 0.0);
                     let mut c = Canvas::new(&mut text, glam::vec2(w as f32, h as f32));
                     let all = [glam::Vec2::ZERO, c.size];
-                    light::draw(&mut c, &lsettings, &theme, &run, all, 1.0);
+                    light::draw(&mut c, &lsettings, [&theme; 2], &run, all, 1.0);
                     quads.extend(c.finish().quads);
                 }
                 most = most.max(quads.len());

@@ -1,6 +1,7 @@
 //! Colours for the lyrics and the light, taken from the album cover.
 
 use serde::{Deserialize, Serialize};
+use std::f32::consts::TAU;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rgb(pub f32, pub f32, pub f32);
@@ -106,8 +107,9 @@ pub struct Theme {
     pub secondary: Rgb,
     /// Text on top of `highlight`.
     pub ink: Rgb,
-    /// The two ends of the edge light.
+    /// Most of the edge light: the colour of the words, glowing.
     pub light_a: Rgb,
+    /// Its far end.
     pub light_b: Rgb,
 }
 
@@ -117,54 +119,61 @@ impl Default for Theme {
     }
 }
 
+/// How far a colour is from grey, 0 to 1. Everything taken from it is as pale or as strong.
+fn strength(chroma: f32) -> f32 {
+    let x = ((chroma - 0.012) / 0.07).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Lightness of words from a cover, for its darkest colours and its palest.
+const READS: (f32, f32) = (0.69, 0.88);
+
+/// A colour that words can have, as light: the same hue, bright enough to glow. `deep` is
+/// for the far end of it.
+fn glowing(c: Lch, deep: bool) -> Rgb {
+    let s = strength(c.1);
+    // Yellow is only yellow while it is light; red is reddest further down.
+    let pale = ((c.0 - READS.0) / (READS.1 - READS.0)).clamp(0.0, 1.0);
+    let full = 0.63 + 0.25 * pale;
+    let (grey, full) = if deep { (0.62, full - 0.12) } else { (0.92, full) };
+    Lch(grey + (full - grey) * s, (c.1 * 1.3).min(0.25), c.2).rgb()
+}
+
+/// The shorter way round between two hues.
+fn apart(a: f32, b: f32) -> f32 {
+    let d = (a - b).abs() % TAU;
+    d.min(TAU - d)
+}
+
 impl Theme {
     pub fn from_colors(lyric: Rgb, highlight: Rgb, secondary: Rgb) -> Theme {
         let h = Lch::from(highlight);
         let ink = if h.0 > 0.55 { Lch(0.2, h.1.min(0.05), h.2).rgb() } else { Rgb::WHITE };
-        let vivid = |c: Rgb| {
-            let l = Lch::from(c);
-            Lch(l.0.clamp(0.55, 0.68), if l.1 < 0.03 { l.1 } else { l.1.max(0.2) }, l.2).rgb()
-        };
-        // The light wants two colours; lean the first one a little around the wheel.
-        let turned = {
-            let l = Lch::from(lyric);
-            Lch(l.0, l.1, l.2 - 0.42).rgb()
-        };
-        Theme { lyric, highlight, secondary, ink, light_a: vivid(turned), light_b: vivid(secondary) }
+        Theme { lyric, highlight, secondary, ink, light_a: glowing(lyric.into(), false), light_b: glowing(secondary.into(), true) }
     }
 
     /// `pixels` is tightly packed RGBA; any size, though small is plenty.
+    ///
+    /// The words, the marks and the light all come from one colour, the one the cover is
+    /// remembered by. Only the far end of the light may have another, if the cover has two.
     pub fn from_cover(pixels: &[u8]) -> Theme {
-        let samples: Vec<[f32; 3]> = {
+        let samples: Vec<Lch> = {
             let n = pixels.len() / 4;
-            let step = (n / 4096).max(1);
+            let step = (n / 8192).max(1);
             pixels
                 .chunks_exact(4)
                 .step_by(step)
                 .filter(|p| p[3] > 128)
-                .map(|p| to_lab(Rgb::from_bytes([p[0], p[1], p[2]])))
+                .map(|p| Lch::from(Rgb::from_bytes([p[0], p[1], p[2]])))
                 .collect()
         };
         if samples.is_empty() {
             return Theme::default();
         }
-        // Vivid things matter more than how much of the cover they fill, but a
-        // handful of stray pixels should not decide.
-        let mut found: Vec<(f32, Lch)> = clusters(&samples, 8)
-            .into_iter()
-            .filter(|(share, _)| *share > 0.012)
-            .map(|(share, [l, a, b])| {
-                let c = Lch(l, a.hypot(b), b.atan2(a));
-                let visible = (1.0 - ((l - 0.62).abs() * 1.3).powi(2)).max(0.1);
-                (share.powf(0.45) * (c.1 + 0.004) * visible, c)
-            })
-            .collect();
-        found.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let Some(&(_, main)) = found.first() else { return Theme::default() };
-
-        if main.1 < 0.028 {
+        let hues = Hues::of(&samples);
+        let Some((top, main)) = hues.best(|_| true) else {
             // Black and white cover: stay black and white.
-            let grey = |l: f32| Lch(l, main.1.min(0.01), main.2).rgb();
+            let grey = |l: f32| Lch(l, 0.0, 0.0).rgb();
             return Theme {
                 lyric: grey(0.97),
                 highlight: grey(0.97),
@@ -173,27 +182,23 @@ impl Theme {
                 light_a: grey(0.95),
                 light_b: grey(0.62),
             };
-        }
-        let apart = |a: f32, b: f32| {
-            let d = (a - b).abs() % std::f32::consts::TAU;
-            d.min(std::f32::consts::TAU - d)
         };
-        let top = found[0].0;
-        let other = found
-            .iter()
-            .skip(1)
-            .find(|(s, c)| *s > top * 0.18 && c.1 > 0.05 && apart(c.2, main.2) > 0.35)
-            .map(|(_, c)| *c)
-            // A cover of one hue still gets a light with two: nudge around the wheel.
-            .unwrap_or(Lch(main.0, main.1, main.2 - 0.42));
-        let strong = |c: Lch, lo: f32, hi: f32| c.1.mul_add(1.15, 0.0).clamp(lo, hi);
+        let main = strongest(&samples, main);
+        let other = hues.best(|h| apart(h, main.2) > 0.7).filter(|(score, _)| *score > top * 0.36);
+        let other = other.map(|(_, h)| strongest(&samples, h)).filter(|c| c.1 > 0.05).map(lifted);
+
+        let main = lifted(main);
+        let s = strength(main.1);
+        // What is dark on the cover has to be read, but what is pale may stay pale.
+        let light = 0.97 + (main.0 - 0.97) * s;
+        let lyric = Lch(light, main.1.min(0.2), main.2).rgb();
         Theme {
-            lyric: Lch(0.79, strong(main, 0.05, 0.145), main.2).rgb(),
-            highlight: Lch(0.79, strong(main, 0.05, 0.145), main.2).rgb(),
-            secondary: Lch(0.585, strong(main, 0.06, 0.16), main.2).rgb(),
+            lyric,
+            highlight: lyric,
+            secondary: Lch(light - 0.21 - 0.08 * (1.0 - s), main.1.min(0.18), main.2).rgb(),
             ink: Lch(0.2, main.1.min(0.06), main.2).rgb(),
-            light_a: Lch(0.64, strong(other, 0.17, 0.23), other.2).rgb(),
-            light_b: Lch(0.57, strong(main, 0.18, 0.25), main.2).rgb(),
+            light_a: glowing(main, false),
+            light_b: glowing(other.unwrap_or(main), true),
         }
     }
 
@@ -209,43 +214,69 @@ impl Theme {
     }
 }
 
-/// k-means with fixed, spread-out seeds, so a cover always gives the same colours.
-fn clusters(samples: &[[f32; 3]], k: usize) -> Vec<(f32, [f32; 3])> {
-    let dist = |a: &[f32; 3], b: &[f32; 3]| {
-        let (l, x, y) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-        // Hue separates colours better than lightness does.
-        l * l * 0.35 + (x * x + y * y) * 3.0
-    };
-    let mut centers = vec![samples[samples.len() / 2]];
-    while centers.len() < k {
-        let far = samples
-            .iter()
-            .map(|s| (centers.iter().map(|c| dist(s, c)).fold(f32::MAX, f32::min), s))
-            .max_by(|a, b| a.0.total_cmp(&b.0));
-        match far {
-            Some((d, s)) if d > 1e-5 => centers.push(*s),
-            _ => break,
-        }
-    }
-    let mut counts = vec![0usize; centers.len()];
-    for _ in 0..10 {
-        let mut sums = vec![[0.0f32; 3]; centers.len()];
-        counts.iter_mut().for_each(|c| *c = 0);
-        for s in samples {
-            let i = (0..centers.len())
-                .min_by(|&a, &b| dist(s, &centers[a]).total_cmp(&dist(s, &centers[b])))
-                .unwrap();
-            counts[i] += 1;
-            (0..3).for_each(|j| sums[i][j] += s[j]);
-        }
-        for (i, c) in centers.iter_mut().enumerate() {
-            if counts[i] > 0 {
-                *c = sums[i].map(|v| v / counts[i] as f32);
+const BINS: usize = 72;
+
+/// How much of the cover each hue has, and how vivid it is there.
+struct Hues([f32; BINS]);
+
+impl Hues {
+    fn of(samples: &[Lch]) -> Hues {
+        // How many there are, their chroma, and that weighed by itself.
+        let mut bins = [[0.0f32; 4]; BINS];
+        for c in samples.iter().filter(|c| c.1 > 0.01) {
+            let b = &mut bins[(c.2.rem_euclid(TAU) / TAU * BINS as f32) as usize % BINS];
+            // The eye passes over what is nearly black or nearly white.
+            let seen = (1.0 - ((c.0 - 0.62).abs() * 1.3).powi(2)).max(0.1);
+            for (sum, v) in b.iter_mut().zip([1.0, c.1, c.1 * c.1, c.1 * seen]) {
+                *sum += v;
             }
         }
+        // One colour in light and in shade is still one, so its neighbours count with it.
+        const REACH: usize = 5;
+        Hues(std::array::from_fn(|i| {
+            let mut sum = [0.0f32; 4];
+            for d in 0..=2 * REACH {
+                let near = 1.0 - d.abs_diff(REACH) as f32 / (REACH + 1) as f32;
+                let b = bins[(i + BINS + d - REACH) % BINS];
+                (0..4).for_each(|k| sum[k] += b[k] * near);
+            }
+            let share = sum[0] / samples.len() as f32;
+            // A mark in a corner should not decide.
+            if share < 0.015 {
+                return 0.0;
+            }
+            let (vivid, seen) = (sum[2] / sum[1], sum[3] / sum[1]);
+            // Vivid things matter more than how much of the cover they fill.
+            share.powf(0.6) * (vivid - 0.012).max(0.0) * seen
+        }))
     }
-    let n = samples.len() as f32;
-    centers.into_iter().zip(counts).map(|(c, k)| (k as f32 / n, c)).collect()
+
+    /// The hue that stands out most among those that will do, and by how much.
+    fn best(&self, will_do: impl Fn(f32) -> bool) -> Option<(f32, f32)> {
+        let hue = |i: usize| (i as f32 + 0.5) / BINS as f32 * TAU;
+        (0..BINS).map(|i| (self.0[i], hue(i))).filter(|(s, h)| *s > 0.001 && will_do(*h)).max_by(|a, b| a.0.total_cmp(&b.0))
+    }
+}
+
+/// What the cover's colours near this hue come to, the vivid ones first.
+fn strongest(samples: &[Lch], hue: f32) -> Lch {
+    let (mut l, mut c, mut x, mut y, mut n) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for s in samples.iter().filter(|s| s.1 > 0.01 && apart(s.2, hue) < 0.45) {
+        let w = s.1 * s.1;
+        l += s.0 * w;
+        c += s.1 * w;
+        x += s.2.cos() * w;
+        y += s.2.sin() * w;
+        n += w;
+    }
+    if n == 0.0 { Lch(0.7, 0.0, hue) } else { Lch(l / n, c / n, y.atan2(x)) }
+}
+
+/// The same colour with more light on it, so that it can be read: a dark one looks as
+/// strong as it does on the cover only if it gets more colour as well.
+fn lifted(c: Lch) -> Lch {
+    let l = READS.0 + (READS.1 - READS.0) * ((c.0 - 0.55) / 0.4).clamp(0.0, 1.0);
+    Lch(l, c.1 * (l / c.0.max(0.25)).powf(0.7).max(1.0) * 1.05, c.2)
 }
 
 #[cfg(test)]
@@ -280,11 +311,48 @@ mod tests {
     }
 
     #[test]
-    fn grey_cover_stays_grey_and_two_hues_make_two_lights() {
-        let g = Theme::from_cover(&cover(&[(0x101010, 900), (0xd8d8d8, 900)]));
-        assert!((g.light_a.0 - g.light_a.2).abs() < 0.05);
+    fn grey_cover_stays_grey_and_two_hues_reach_the_far_end() {
+        for tint in [0x101010, 0x0e1012] {
+            let g = Theme::from_cover(&cover(&[(tint, 900), (0xd8d8d8, 900), (0xe01020, 8)]));
+            for c in [g.lyric, g.secondary, g.light_a, g.light_b] {
+                assert!(Lch::from(c).1 < 0.01, "{c:?}");
+            }
+        }
         let t = Theme::from_cover(&cover(&[(0x2050e0, 1500), (0xf0a020, 1200)]));
-        assert!((Lch::from(t.light_a).2 - Lch::from(t.light_b).2).abs() > 0.5);
+        assert!(apart(Lch::from(t.light_a).2, Lch::from(t.light_b).2) > 0.7);
+    }
+
+    #[test]
+    fn words_and_light_have_the_colour_of_the_cover() {
+        // The colour each is remembered by, and what else is on it.
+        for (main, rest) in [
+            (0xd0142c, vec![(0x0a0a0a, 3000)]),
+            (0xf5c518, vec![(0x111111, 300)]),
+            (0x1c4fd6, vec![(0xfafafa, 3000)]),
+            (0x1b5a37, vec![(0x0c2a1a, 2000)]),
+            (0xf08030, vec![(0x303060, 500), (0xc0c0d0, 900)]),
+            (0x7b2fc9, vec![(0x2a0f45, 1500), (0xf05ab0, 60)]),
+            // Mostly sky, in several shades, and one small red kite.
+            (0x4a86cf, vec![(0x2f73c8, 900), (0x76a6da, 900), (0xb8d8f2, 900), (0xd72820, 200)]),
+        ] {
+            let mut all = vec![(main, 1200)];
+            all.extend(rest);
+            let (t, main) = (Theme::from_cover(&cover(&all)), Lch::from(Rgb::hex(main)));
+            for (name, c) in [("lyric", t.lyric), ("secondary", t.secondary), ("light", t.light_a)] {
+                let c = Lch::from(c);
+                assert!(apart(c.2, main.2) < 0.2 && c.1 > main.1 * 0.6, "{name} is {c:?} on {main:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn light_takes_after_colours_of_the_listeners_own() {
+        for c in [0xff8a84, 0x40c0ff, 0xffe060] {
+            let t = Theme::from_colors(Rgb::hex(c), Rgb::hex(c), Rgb::hex(0x808080));
+            assert!(apart(Lch::from(t.light_a).2, Lch::from(t.lyric).2) < 0.1);
+        }
+        let white = Theme::from_colors(Rgb::WHITE, Rgb::WHITE, Rgb::hex(0x808080)).light_a;
+        assert!(white.luma() > 0.7 && Lch::from(white).1 < 0.01);
     }
 
     #[test]

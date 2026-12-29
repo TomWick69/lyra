@@ -3,9 +3,11 @@
 use crate::audio::Beat;
 use crate::lyrics::{Found, Outcome, Store};
 use crate::player::{Event, Kind, Playing};
+use lyra_core::chain::Turns;
 use lyra_core::settings::Backdrop;
 use lyra_core::{demo, PlaybackClock, Settings, Song, Theme, Track};
 use lyra_engine::gpu::{self, Picture};
+use lyra_engine::STYLES;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -60,6 +62,8 @@ const COVER_FADE: f32 = 0.9;
 const RETRY: [u64; 2] = [15, 240];
 /// Players can name a new song and still give the length of the last one, for so long.
 const SETTLING: Duration = Duration::from_secs(6);
+/// What did not last this long was skipped, or half a change, and no reason for another style.
+const HEARD: Duration = Duration::from_secs(2);
 
 pub struct Model {
     pub settings: Settings,
@@ -70,6 +74,11 @@ pub struct Model {
     pub playing: Option<Playing>,
     pub demo: bool,
     demo_from: Instant,
+    /// How often it has been through.
+    demo_rounds: u64,
+    /// The last song from a player, and since when.
+    heard: Option<(String, Instant)>,
+    turns: Turns,
     pub key: String,
     pub track: Track,
     /// Title and artist of the song before, and when it gave way to this one.
@@ -133,6 +142,9 @@ impl Model {
             playing: None,
             demo: false,
             demo_from: now,
+            demo_rounds: 0,
+            heard: None,
+            turns: Turns::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)),
             key: String::new(),
             track: Track::default(),
             before: Default::default(),
@@ -269,7 +281,7 @@ impl Model {
 
     pub fn start_demo(&mut self) {
         self.demo = true;
-        self.demo_from = Instant::now();
+        self.seek_demo(0.0);
         self.set_track(demo::track());
         self.key = "demo".into();
         let song = Song::new(&self.track, &demo::lyrics());
@@ -283,6 +295,25 @@ impl Model {
 
     pub fn seek_demo(&mut self, to: f64) {
         self.demo_from = Instant::now().checked_sub(Duration::from_secs_f64(to.max(0.0))).unwrap_or(self.demo_from);
+        self.demo_rounds = 0;
+    }
+
+    /// Notices when the demo begins again, which counts as another song.
+    pub fn follow_demo(&mut self, now: Instant) {
+        let rounds = (now.saturating_duration_since(self.demo_from).as_secs_f64() / demo::LENGTH) as u64;
+        if self.demo && rounds > self.demo_rounds {
+            self.demo_rounds = rounds;
+            self.change_style();
+        }
+    }
+
+    /// Another song: another style, if that is what the listener wants.
+    fn change_style(&mut self) {
+        let all: Vec<&str> = STYLES.iter().map(|s| s.id).collect();
+        if let Some(next) = self.turns.next(&self.settings.chain, &all, &self.settings.style) {
+            self.settings.style = next;
+            self.touch();
+        }
     }
 
     pub fn stop_demo(&mut self) {
@@ -331,6 +362,11 @@ impl Model {
                 }
                 let key = p.track.key();
                 if key != self.key {
+                    if self.heard.as_ref().is_none_or(|h| h.0 != key) {
+                        if self.heard.replace((key.clone(), now)).is_some_and(|h| now.saturating_duration_since(h.1) > HEARD) {
+                            self.change_style();
+                        }
+                    }
                     self.key = key;
                     self.set_track(p.track.clone());
                     // The cover may have come during the demo, and will not come again.
@@ -345,6 +381,11 @@ impl Model {
                     self.set_song(Song::default());
                     self.look_up();
                 } else {
+                    // On repeat: over, and from the top.
+                    let near_end = self.track.duration > 10.0 && self.clock.position(now) > self.track.duration - 2.5;
+                    if near_end && p.playing && p.position < 2.5 {
+                        self.change_style();
+                    }
                     self.clock.report(p.position, p.at, p.playing, now);
                     let length = p.track.duration;
                     if length > 0.0 {
@@ -613,6 +654,45 @@ mod tests {
         assert!(!m.demo && m.track.title == "Real" && m.song.words.is_empty());
         m.on_player(Event::Playing(None));
         assert!(!m.has_song() && m.state == LyricState::Idle);
+    }
+
+    #[test]
+    fn the_style_changes_with_the_song() {
+        use lyra_core::chain::{Chain, Change};
+        let mut m = model();
+        m.settings.chain = Chain { change: Change::InOrder, styles: ["butter", "wall", "rose"].map(String::from).to_vec() };
+        let play = |m: &mut Model, title: &str, position: f64| {
+            m.on_player(Event::Playing(Some(playing(title, position, true))));
+            m.settings.style.clone()
+        };
+        let later = |m: &mut Model| m.heard.as_mut().unwrap().1 -= HEARD * 2;
+        assert_eq!(play(&mut m, "One", 5.0), "butter", "the first song has the style that was on");
+        later(&mut m);
+        assert_eq!(play(&mut m, "One", 9.0), "butter");
+        assert_eq!(play(&mut m, "Two", 0.0), "wall");
+        assert!(m.unsaved());
+        // Skipped on at once, so nobody saw that one.
+        assert_eq!(play(&mut m, "Three", 0.0), "wall");
+        later(&mut m);
+        // The player was closed in between, and the demo looked at.
+        m.on_player(Event::Playing(None));
+        m.start_demo();
+        assert_eq!(play(&mut m, "Three", 3.0), "wall", "still the same song");
+        assert_eq!(play(&mut m, "Four", 0.0), "rose");
+        // The song on repeat, and then only wound back.
+        play(&mut m, "Four", 99.0);
+        assert_eq!(play(&mut m, "Four", 0.2), "butter");
+        play(&mut m, "Four", 60.0);
+        assert_eq!(play(&mut m, "Four", 0.2), "butter");
+        // The demo goes round too.
+        m.start_demo();
+        let now = Instant::now();
+        m.follow_demo(now + Duration::from_secs_f64(demo::LENGTH - 1.0));
+        assert_eq!(m.settings.style, "butter");
+        for _ in 0..3 {
+            m.follow_demo(now + Duration::from_secs_f64(demo::LENGTH + 1.0));
+        }
+        assert_eq!(m.settings.style, "wall");
     }
 
     #[test]

@@ -117,6 +117,7 @@ fn phrase(f: &Frame, c: &mut Canvas, id: usize, p: &Phrase) {
             }
 
             c.scope(w.word * 4 + 2);
+            c.stay(w.word, f.since(sw.start));
             if let Some((icon, x)) = w.icon {
                 let mut pose = mood.enter(w.word, 0, turn_of(0));
                 pose.turn *= -1.5;
@@ -131,6 +132,7 @@ fn phrase(f: &Frame, c: &mut Canvas, id: usize, p: &Phrase) {
             }
 
             c.scope(w.word * 4 + 3);
+            c.stay(w.word, f.since(sw.start));
             let shaped = w.shaped.clone();
             let origin = vec2(left + w.text_x, baseline);
             c.word(&shaped, origin, em, |i, lx| {

@@ -81,6 +81,26 @@ function Coloured($i, $x0, $y0, $x1, $y1) {
   return $n
 }
 
+# The hue most of the strongly coloured pixels in some boxes have, in degrees, or -1 without any.
+function Hue($i, $boxes) {
+  $bins = New-Object int[] 24
+  foreach ($b in $boxes) { for ($y = [int]$b[1]; $y -lt $b[3]; $y += 3) { for ($x = [int]$b[0]; $x -lt $b[2]; $x += 3) {
+    $p = $i.GetPixel($x, $y)
+    if ([Math]::Max($p.R, [Math]::Max($p.G, $p.B)) - [Math]::Min($p.R, [Math]::Min($p.G, $p.B)) -gt 60) { $bins[[int][Math]::Floor($p.GetHue() / 15) % 24]++ } } } }
+  $most = ($bins | Measure-Object -Maximum).Maximum
+  if ($most -eq 0) { return -1 }
+  return [array]::IndexOf($bins, [int]$most) * 15 + 7
+}
+function Apart($a, $b) { $d = [Math]::Abs($a - $b); return [Math]::Min($d, 360 - $d) }
+# Words, light and cover have to agree.
+function Agree($what, $i, $cover) {
+  $w = $i.Width; $h = $i.Height
+  $words = Hue $i @(, @(($w*0.2), ($h*0.3), ($w*0.8), ($h*0.7)))
+  $light = Hue $i @(@(0, 0, $w, 8), @(0, 0, 8, $h), @(($w-8), 0, $w, $h))
+  "hue of the cover $cover, the words $words, the light $light"
+  Check $what ($words -ge 0 -and $light -ge 0 -and (Apart $words $cover) -le 30 -and (Apart $light $cover) -le 30)
+}
+
 # A song, its cover, and lyrics of its own, so nothing is fetched.
 New-Item -ItemType Directory -Force "$env:APPDATA/Lyra/lyrics" | Out-Null
 Copy-Item "$here/*.lrc" "$env:APPDATA/Lyra/lyrics/"
@@ -110,6 +130,7 @@ $light = (Coloured $i 0 0 $w 8) + (Coloured $i 0 0 8 $h) + (Coloured $i ($w-8) 0
 Check 'words are drawn over the window' ($words -gt 60)
 Check 'light is drawn at the edge' ($light -gt 60)
 Check 'the window underneath shows through' (-not (Covered $i))
+Agree 'words and light have the colour of the cover' $i 45
 
 $o = Overlay
 Check 'there is an overlay' ($o -ne [IntPtr]::Zero)
@@ -208,6 +229,24 @@ Check 'with a picture of its own' ($seen -gt 2000)
 Start-Sleep 3
 Check 'moving the mouse ends it' $a.HasExited
 Get-ChildItem $Out/*.txt | ForEach-Object { "--- $($_.Name)"; Get-Content $_ }
+
+# One song after another: the style moves on, and the colours are those of the new cover,
+# though the player hands out the old one for a second.
+Stop-Process -Id $music.Id -Force; Start-Sleep 1
+Copy-Item "$here/Lyra - Paper Boats.lrc" "$env:APPDATA/Lyra/lyrics/Lyra - Red Boats.lrc"
+Change { param($s) $s.style = 'visual'; $s.chain.change = 'InOrder'; $s.chain.styles = @('visual', 'karaoke') }
+$env:NEXT = 'Red Boats'; $env:NEXT_COVER = "$here/cover-red.png"
+$music = Play 'Paper Boats' 20 11
+$env:NEXT = ''
+$a = Start-Process $lyra -ArgumentList '--tray' -PassThru
+Start-Sleep 5
+Agree 'the first song has its colours' (Shot '9-first-song') 45
+Check 'and the style that was on' ((Settings).style -eq 'visual')
+Start-Sleep 13
+Agree 'the next song has its own colours' (Shot '9-next-song') 355
+Check 'and the next style in the list' ((Settings).style -eq 'karaoke')
+Stop-Process -Id $a.Id -Force; Start-Sleep 1
+Change { param($s) $s.chain.change = 'Never' }
 
 # A line in each of many scripts, in the typefaces that come with Windows. Whether they
 # are written right is for someone to see.

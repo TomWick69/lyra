@@ -109,7 +109,7 @@ fn main() {
     row("edge light", &|text, t| {
         let mut c = Canvas::new(text, SIZE.into());
         let run = Runner { phase: (t * 0.4).fract() as f32, level: 0.4, time: t as f32 };
-        light::draw(&mut c, &Settings::default().light, &theme, &run, [[0.0; 2].into(), SIZE.into()], 1.0);
+        light::draw(&mut c, &Settings::default().light, [&theme; 2], &run, [[0.0; 2].into(), SIZE.into()], 1.0);
         c.finish().quads
     });
     for (name, backdrop) in [("stage, album art", Backdrop::Art), ("stage, colours", Backdrop::Cover)] {

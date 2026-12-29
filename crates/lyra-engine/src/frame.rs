@@ -26,6 +26,8 @@ pub struct Look {
     pub glow: f32,
     /// How unsteady the camera is, in the styles that have one.
     pub shake: f32,
+    /// How restless words get that stay up long, in the styles where it suits them.
+    pub fidget: f32,
 }
 
 impl Look {
@@ -41,6 +43,7 @@ impl Look {
             shadow: s.shadow,
             glow: s.glow,
             shake: s.shake,
+            fidget: s.fidget,
         }
     }
 }
@@ -123,6 +126,9 @@ impl Director {
         c.alpha = alpha;
         c.shadow = look.shadow;
         c.glow = look.glow;
+        // Half way it is hardly there; at the end nobody could miss it.
+        c.fidget = look.fidget * (1.0 + 2.0 * look.fidget) * info.fidget;
+        c.wall = m.wall - back;
         let frame = Frame {
             t: m.t - back,
             wall: m.wall - back,
@@ -180,6 +186,7 @@ fn card(f: &Frame, c: &mut Canvas, from: f64, to: f64) {
         let half = (width * em * 0.5).max(1.0);
         let color = if delay > 0.0 { f.theme.secondary } else { f.theme.lyric };
         let line = c.text.line(f.font, text);
+        c.stay(900_001 + (delay > 0.0) as usize, f.since(from + delay + 0.5));
         c.word(&line, vec2(f.center.x - half, f.center.y + y), em, |i, x| {
             let mut p = mood.enter(0, i, f.since(from + delay + i as f64 * 0.028));
             let g = mood.leave(&mut p, i, x * em / half - 1.0, f.since(to));

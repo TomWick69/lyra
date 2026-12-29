@@ -595,6 +595,7 @@ impl Cx<'_> {
     /// A live, small version of what the screen will look like.
     pub fn preview(&mut self, ui: &Eui, rect: Rect, radius: f32, v: Preview) {
         let m = &*self.model;
+        let cover = m.cover_theme(self.now);
         let staged = matches!(v.behind, Backing::Stage);
         // The stage is shown with the song that is on, everything else with the demo.
         let real = staged && !m.demo && m.is_playing() && !m.song.words.is_empty();
@@ -667,7 +668,7 @@ impl Cx<'_> {
                     taskbar(&mut c);
                 }
                 let free = size - glam::vec2(0.0, if bar == Some(Taskbar::Beside) { taskbar_height(size) } else { 0.0 });
-                lyra_engine::light::draw(&mut c, light, &v.look.theme, &run, [glam::Vec2::ZERO, free], 1.0);
+                lyra_engine::light::draw(&mut c, light, [&cover, &v.look.theme], &run, [glam::Vec2::ZERO, free], 1.0);
                 if matches!(bar, Some(Taskbar::Behind | Taskbar::Beside)) {
                     taskbar(&mut c);
                 }

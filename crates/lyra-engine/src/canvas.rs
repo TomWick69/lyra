@@ -1,6 +1,7 @@
 //! What styles draw on: letters, boxes, lines and pictures, each a quad for the GPU.
 
 use crate::ease::smooth;
+use crate::soul::tremble;
 use crate::text::{Entry, FontId, Shape, Shaped, Text, EM, SPREAD};
 use bytemuck::{Pod, Zeroable};
 use glam::{vec2, vec3, Affine2, Mat2, Mat4, Quat, Vec2, Vec3};
@@ -200,6 +201,11 @@ pub struct Canvas<'a> {
     pub shadow: f32,
     /// Added to every letter's own glow.
     pub glow: f32,
+    /// How restless words get that stay up long, and the time they go by.
+    pub fidget: f32,
+    pub wall: f64,
+    /// For the word drawn next: how restless it is, which one it is, and when.
+    sway: Option<(f32, usize, f64)>,
     /// Only notes where things are, for motion blur.
     ghost: bool,
 }
@@ -222,6 +228,9 @@ impl<'a> Canvas<'a> {
             alpha: 1.0,
             shadow: 0.0,
             glow: 0.0,
+            fidget: 0.0,
+            wall: 0.0,
+            sway: None,
             ghost: false,
         }
     }
@@ -238,6 +247,20 @@ impl<'a> Canvas<'a> {
     pub fn scope(&mut self, id: usize) {
         self.scope = (id as u64).wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         self.count = 0;
+        self.sway = None;
+    }
+
+    /// Says that the word drawn next has been up for so many seconds. The longer, the less
+    /// still it and its letters stand: a hint of life where nothing else moves. Called after
+    /// [`scope`](Self::scope), which ends it.
+    pub fn stay(&mut self, word: usize, seconds: f32) {
+        self.stay_behind(word, seconds, 0.0);
+    }
+
+    /// The same, for a copy that does everything `late` seconds after the word itself.
+    pub fn stay_behind(&mut self, word: usize, seconds: f32, late: f64) {
+        let much = self.fidget * (0.85 * smooth((seconds - 0.6) / 1.8) + 0.4 * smooth((seconds - 2.5) / 5.0));
+        self.sway = (much > 0.004).then_some((much, word, self.wall - late));
     }
 
     /// The name of the next shape. Taken by every shape, drawn or not, so one that is
@@ -438,11 +461,21 @@ impl<'a> Canvas<'a> {
     /// A word, letter by letter. `at` is its left end on the baseline. `pose` is given which
     /// letter it is in the order they are read, and where it is from the left end, in ems.
     pub fn word(&mut self, s: &Shaped, at: Vec2, em: f32, mut pose: impl FnMut(usize, f32) -> Option<Pose>) {
+        // The word sways as one, and its letters each a little more by themselves.
+        let sway = self.sway.map(|(much, word, t)| (much, tremble(word * 64, t), word * 64 + 1, t));
         for (i, l) in s.letters.iter().enumerate() {
-            let Some(p) = pose(s.read(i), l.x) else {
+            let Some(mut p) = pose(s.read(i), l.x) else {
                 self.skip(l.glyphs.len());
                 continue;
             };
+            if let Some((much, [x, y, turn], id, t)) = sway {
+                // Joined letters would come apart.
+                let own = if s.joined { [0.0; 3] } else { tremble(id + i, t).map(|v| v * much) };
+                let turn = turn * much * 0.006;
+                p.shift += vec2(x * 0.009, y * 0.009) * much + vec2(own[0] * 0.007, own[1] * 0.012);
+                p.shift.y += turn * (l.x + l.w * 0.5 - s.width * 0.5);
+                p.turn += turn + own[2] * 0.013;
+            }
             let left = at + vec2(l.x * em, 0.0);
             let pivot = left + vec2(l.w * 0.5, -s.cap * 0.5) * em;
             for (shape, d) in &l.glyphs {
@@ -454,7 +487,13 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn icon(&mut self, icon: Icon, center: Vec2, size: f32, pose: &Pose) {
-        self.shape(Shape::Icon(icon), center, center, size, pose);
+        let mut pose = *pose;
+        if let Some((much, word, t)) = self.sway {
+            let [x, y, turn] = tremble(word * 64 + 63, t);
+            pose.shift += vec2(x * 0.009, y * 0.013) * much;
+            pose.turn += turn * 0.022 * much;
+        }
+        self.shape(Shape::Icon(icon), center, center, size, &pose);
     }
 
     /// Text that just sits there. Returns its width in pixels.
