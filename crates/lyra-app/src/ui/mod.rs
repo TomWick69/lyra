@@ -689,7 +689,7 @@ impl Cx<'_> {
                     wall,
                     age,
                     art,
-                    styles,
+                    layout: lyra_engine::stage::Layout::between(styles),
                     lean: reel.as_ref().map_or(Default::default(), |r| Director::lean(r, &v.look, &moment)),
                     hit,
                     song: Some(playing),

@@ -176,7 +176,7 @@ fn main() {
                         wall: t,
                         age: t as f32,
                         art: 1.0,
-                        styles: edit.change(t).unwrap_or((s, s, 1.0)),
+                        layout: stage::Layout::between(edit.change(t).unwrap_or((s, s, 1.0))),
                         lean: Director::lean(&[Reel { edit: &edit, t, cut: None }], &look, &m),
                         hit: edit.hit(t),
                         song: Some(playing),

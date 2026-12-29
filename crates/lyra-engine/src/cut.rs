@@ -457,10 +457,12 @@ fn em_of(size: Vec2) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canvas::{Canvas, Ink, GLYPH, RECT};
+    use crate::canvas::{Canvas, Ink, GLYPH, IMAGE, RECT};
+    use crate::frame::{Director, Look, Moment};
+    use crate::styles::STYLES;
     use crate::text::Text;
     use glam::Quat;
-    use lyra_core::Rgb;
+    use lyra_core::{Rgb, Settings, Theme};
 
     const SIZE: Vec2 = vec2(1920.0, 1080.0);
     const AT: Vec2 = vec2(960.0, 540.0);
@@ -545,6 +547,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Covers are no scenery: they fold away with the card that they are on.
+    #[test]
+    fn a_wave_takes_the_covers_along() {
+        let mut text = Text::new();
+        let song = lyra_core::Song::new(&lyra_core::demo::track(), &lyra_core::demo::lyrics());
+        let cut = Cut { strength: 1.0, ..Cut::new(Move::Flip) };
+        let mut covers = 0;
+        for style in STYLES {
+            let look = Look::new(&Settings { style: style.id.into(), ..Default::default() }, Theme::default());
+            for t in [1.0, 14.2, 26.5, 33.0] {
+                let mut d = Director::still(&mut text, &song, &look, &Moment { t, wall: t, size: SIZE.into(), ..Default::default() });
+                let there = |d: &Drawn| d.quads.iter().filter(|q| q.kind == IMAGE && q.color[3] > 0.05).count();
+                covers += there(&d);
+                cut.apply(&mut d, &Carry::NONE, true, 0.165, SIZE, AT);
+                assert_eq!(there(&d), 0, "{} at {t}", style.id);
+            }
+        }
+        assert!(covers > 4);
     }
 
     #[test]

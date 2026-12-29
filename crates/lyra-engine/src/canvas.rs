@@ -792,6 +792,8 @@ impl<'a> Canvas<'a> {
 
     /// `fade` melts the left and right sides, and the bottom, over so many pixels.
     pub fn cover_part(&mut self, center: Vec2, half: Vec2, uv: [f32; 4], radius: f32, alpha: f32, fade: Vec2) {
+        let key = self.name();
+        // A picture does not smear, so nobody asks where it was.
         if self.ghost {
             return;
         }
@@ -806,7 +808,9 @@ impl<'a> Canvas<'a> {
             blur: 0.0,
             kind: IMAGE,
         };
+        let first = self.quads.len();
         self.push(self.corners(center - half, vec2(half.x * 2.0, 0.0), vec2(0.0, half.y * 2.0)), q);
+        self.note(key, first, center, self.loose(half));
     }
 
     pub fn raw(&mut self, q: Quad, lo: Vec2, hi: Vec2) {

@@ -15,7 +15,7 @@ use lyra_engine::ease::smooth;
 use lyra_engine::frame::{Moment, Reel};
 use lyra_engine::light::{self, Runner};
 use lyra_engine::soul::Lean;
-use lyra_engine::stage::{self, Playing, Scene};
+use lyra_engine::stage::{self, Layout, Playing, Scene};
 use lyra_engine::text::FACES;
 use lyra_engine::{styles, Cut, Director, Edit, Look, Quad, Text, STYLES};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -97,6 +97,8 @@ pub struct App {
     /// Where the overlays were last put.
     taskbar: Taskbar,
     stage: Option<Stage>,
+    /// How the stage makes room for the lyrics, while it is open.
+    layout: Option<Layout>,
     runner: Runner,
     /// How visible the lyrics and the light are; they fade, never blink.
     lyrics_in: f32,
@@ -156,6 +158,7 @@ impl App {
             keys_set: false,
             taskbar: Taskbar::Behind,
             stage: None,
+            layout: None,
             runner: Runner::default(),
             lyrics_in: 0.0,
             light_in: 0.0,
@@ -643,17 +646,19 @@ impl App {
             self.runner.step(dt, &s.light, beat, hit);
         }
         let plain = Reel { edit: &m.edit, t, cut: None };
-        let (reels, styles) = match &self.leaving {
-            None => (vec![plain], m.edit.change(t)),
+        let reels = match &self.leaving {
+            None => vec![plain],
             Some(l) => {
                 let x = l.since_middle(now);
                 let was = Reel { edit: &l.was.edit, t: l.was.t + ran(l.since), cut: Some((l.cut, true, x)) };
                 let is = Reel { cut: Some((l.cut, false, x)), ..plain };
-                let styles = l.was.edit.style(l.was.t).zip(m.edit.style(t)).map(|(a, b)| (a, b, l.cut.come(x)));
-                (if l.cut.leaves_in_front() { vec![is, was] } else { vec![was, is] }, styles)
+                if l.cut.leaves_in_front() { vec![is, was] } else { vec![was, is] }
             }
         };
-        let styles = styles.unwrap_or((look.style, look.style, 1.0));
+        let styles = m.edit.change(t).unwrap_or((look.style, look.style, 1.0));
+        let want = Layout::between(styles);
+        let layout = self.layout.map_or(want, |l| l.follow(&want, dt));
+        self.layout = staged.then_some(layout);
         let time = system::now();
         let fade = m.cover_fade(now);
         let song = Playing {
@@ -717,7 +722,7 @@ impl App {
                 wall: self.wall,
                 age: stage_age,
                 art: self.art_in,
-                styles,
+                layout,
                 lean: if staged { Director::lean(&reels, &look, &moment) } else { Lean::default() },
                 hit,
                 song: (self.song_in > 0.0).then_some(song),
