@@ -89,6 +89,9 @@ function Coloured($i, $x0, $y0, $x1, $y1, $step = 3) {
   return $n
 }
 
+# Whether there are words in the middle just now. Between two phrases there are none.
+function Words($i) { return (Coloured $i ($i.Width*0.2) ($i.Height*0.3) ($i.Width*0.8) ($i.Height*0.7) 6) -gt 100 }
+
 # The hue most of the strongly coloured pixels in some boxes have, in degrees, or -1 without any.
 function Hue($i, $boxes) {
   $bins = New-Object int[] 24
@@ -130,7 +133,7 @@ Check 'they are there at once' ($took -lt 2500)
 Start-Sleep 5
 Check 'Lyra stays running' (-not $app.HasExited)
 
-$i = Shot '1-overlay'; Start-Sleep -Milliseconds 700
+$i = See '1-overlay' { Words $args[0] }; Start-Sleep -Milliseconds 700
 $j = Shot '2-overlay'
 $w = $i.Width; $h = $i.Height
 "screen: $w x $h"
@@ -254,10 +257,10 @@ $music = Play 'Paper Boats' 20 11
 $env:NEXT = ''
 $a = Start-Process $lyra -ArgumentList '--tray' -PassThru
 Start-Sleep 5
-Agree 'the first song has its colours' (Shot '9-first-song') 45
+Agree 'the first song has its colours' (See '9-first-song' { Words $args[0] }) 45
 Check 'and the style that was on' ((Settings).style -eq 'visual')
 Start-Sleep 13
-Agree 'the next song has its own colours' (Shot '9-next-song') 355
+Agree 'the next song has its own colours' (See '9-next-song' { Words $args[0] }) 355
 "the style is $((Settings).style)"
 Check 'and the next style in the list' ((Settings).style -eq 'karaoke')
 Stop-Process -Id $a.Id -Force; Start-Sleep 1
@@ -266,7 +269,9 @@ Stop-Process -Id $a.Id -Force; Start-Sleep 1
 # of the two keeps to the middle, and the other goes all over the screen.
 Stop-Process -Id $music.Id -Force; Start-Sleep 1
 Change { param($s) $s.style = 'butter'; $s.chain.change = 'Never'; $s.chain.styles = @('butter', 'wall'); $s.within.pick = 'Listed'; $s.light.on = $false }
-function Outside($i) { (Coloured $i ($w*0.15) ($h*0.08) ($w*0.85) ($h*0.25)) + (Coloured $i ($w*0.15) ($h*0.75) ($w*0.85) ($h*0.92)) }
+# The first line of the wall is about a quarter down the screen, and the camera moves it, so
+# what counts reaches a little further. The words in the middle never come that far.
+function Outside($i) { (Coloured $i ($w*0.15) ($h*0.08) ($w*0.85) ($h*0.3)) + (Coloured $i ($w*0.15) ($h*0.7) ($w*0.85) ($h*0.92)) }
 $music = Play 'Two Rivers' 48 3
 $timer.Restart()
 $a = Start-Process $lyra -ArgumentList '--tray' -PassThru
