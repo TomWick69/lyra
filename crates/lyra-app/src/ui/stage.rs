@@ -29,6 +29,15 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
         ui.add_space(4.0);
         let note = "Styles that need the whole screen use the small one, in the corner.";
         ui.label(egui::RichText::new(note).font(plain(12.5)).color(DIM));
+        ui.add_space(8.0);
+        group(ui, "", |ui| {
+            row(ui, "Made of", "Glass bends what is behind it, and one figure flows into the next.", 160.0, |ui| {
+                choice(ui, &skin, &mut g.glass, &[(true, "Glass"), (false, "Paint")])
+            });
+            if g.glass {
+                slide_row(ui, "Thickness", "", &mut g.thickness, 0.0..=1.0, percent);
+            }
+        });
         group(ui, "Background", |ui| {
             row(ui, "Behind the lyrics", "", 330.0, |ui| {
                 let all = [(Backdrop::Art, "Album art"), (Backdrop::Cover, "Colours"), (Backdrop::Picture, "Picture"), (Backdrop::Black, "Black")];
@@ -103,7 +112,7 @@ fn clocks(ui: &mut Eui, cx: &mut Cx, g: &mut Stage) {
     let w = (ui.available_width() - gap * 3.0) / 4.0;
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), high * 2.0 + gap), Sense::hover());
     let theme = cx.look().theme;
-    let time = system::now();
+    let (time, wall) = (system::now(), cx.wall);
     for (i, (face, name)) in ALL.into_iter().enumerate() {
         let at = pos2(r.left() + (i % 4) as f32 * (w + gap), r.top() + (i / 4) as f32 * (high + gap));
         let c = Rect::from_min_size(at, vec2(w, high));
@@ -112,10 +121,13 @@ fn clocks(ui: &mut Eui, cx: &mut Cx, g: &mut Stage) {
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
         let lit = ui.ctx().animate_bool(resp.id, on);
         let over = if resp.hovered() || resp.has_focus() { 0.05 } else { 0.0 };
-        ui.painter().rect_filled(c, 12.0, PANEL.lerp_to_gamma(cx.skin.wash, lit).lerp_to_gamma(Color32::WHITE, over));
+        let back = PANEL.lerp_to_gamma(cx.skin.wash, lit).lerp_to_gamma(Color32::WHITE, over);
+        ui.painter().rect_filled(c, 12.0, back);
         if let Some(face) = face {
-            let picture = Rect::from_min_max(c.min, pos2(c.right(), c.bottom() - 20.0));
-            cx.scene(ui, picture, |text, size| stage::sample(text, size, face, &time, &theme));
+            let edge = if g.glass { 5.0 } else { 0.0 };
+            let picture = Rect::from_min_max(c.min + vec2(edge, edge), pos2(c.right() - edge, c.bottom() - 20.0 - edge));
+            cx.scene(ui, picture, |text, size| stage::sample(text, size, face, &time, &theme, g, wall));
+            round_corners(ui, picture, if g.glass { 8.0 } else { 0.0 }, back);
         } else {
             cx.icons.paint(ui, "minus", pos2(c.center().x, c.center().y - 8.0), 18.0, DIM);
         }

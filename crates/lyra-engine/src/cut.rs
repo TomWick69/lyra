@@ -118,15 +118,15 @@ impl Drawn {
         self.drew.iter_mut().for_each(|d| d.at = c.point(d.at));
     }
 
-    /// Moves every letter by itself, and all else as one.
+    /// Moves every letter by itself, and whatever else is loose. The scenery stays in one piece.
     fn scatter(&mut self, rest: &Carry, of: impl Fn(u64, Vec2) -> Carry) {
         let mut done = vec![false; self.quads.len()];
         for d in &mut self.drew {
-            let c = if d.letter { of(d.key, d.at) } else { *rest };
+            let c = if d.loose { of(d.key, d.at) } else { *rest };
             d.at = c.point(d.at);
             let (mut first, end) = (d.first as usize, (d.first + d.n) as usize);
             // The dark halo behind a letter was drawn just before it.
-            while d.letter && first > 0 && end > 0 && !done[first - 1] && self.quads[first - 1].blur < 0.0 {
+            while d.loose && first > 0 && end > 0 && !done[first - 1] && self.quads[first - 1].blur < 0.0 {
                 first -= 1;
             }
             for i in first..end {
@@ -176,7 +176,7 @@ impl Drawn {
                 }
                 let many = self.quads.len() - first;
                 if let Some(d) = old.get(owner[i]).filter(|_| many > 0) {
-                    self.drew.push(Drew { key: d.key ^ (SECOND * k as u64), first: first as u32, n: many as u32, at: half.point(d.at), letter: d.letter });
+                    self.drew.push(Drew { key: d.key ^ (SECOND * k as u64), first: first as u32, n: many as u32, at: half.point(d.at), loose: d.loose });
                 }
             }
             i = end;
@@ -325,7 +325,7 @@ impl Cut {
                 turned(size * 0.5, turn * self.way.x, turn * self.way.y, deep, size.y)
             }
             Move::Focus => about(at, zoom(1.3), 0.0, Vec2::ZERO),
-            // What does not belong to a letter just goes.
+            // What does not go by itself just goes.
             Move::Fall if leaves => about(at, Vec2::ONE, 0.0, vec2(0.0, away * away * 0.25 * size.y)),
             Move::Burst if leaves => about(at, zoom(2.0), 0.0, Vec2::ZERO),
             Move::Fall | Move::Burst | Move::Slice => about(at, zoom(1.5), 0.0, Vec2::ZERO),
@@ -378,7 +378,8 @@ impl Cut {
                 });
             }
             Move::Flip => {
-                let along = self.way.abs();
+                // Always along the lines as well, or all of a line would go at once.
+                let along = if self.way.x != 0.0 { vec2(0.85, 0.15) } else { vec2(0.45, 0.55) };
                 layer.scatter(&whole, |key, p| {
                     let p = own.point(p);
                     // The wave starts on the side the next one comes from.

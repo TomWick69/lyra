@@ -9,6 +9,8 @@ use wgpu::util::DeviceExt;
 /// Side of the cover texture.
 pub const COVER: u32 = 640;
 const SOFT: u32 = 24;
+/// Floats in what the shader knows about the whole picture.
+const GLOBALS: usize = 12;
 /// Fine enough that a dark, blurred picture has no steps in it.
 const HAZE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -243,7 +245,7 @@ impl Gpu {
     fn uniform(&self) -> (wgpu::Buffer, wgpu::BindGroup) {
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 16,
+            size: GLOBALS as u64 * 4,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -321,10 +323,17 @@ impl Gpu {
 
     pub fn prepare(&mut self, slot: &mut Slot, size: (f32, f32), quads: &[Quad]) {
         // What fills the screen comes first, if there is anything.
-        if let Some(q) = quads.iter().take(3).find(|q| q.kind == BACKDROP && q.a[2] > 0.5 && q.a[1] > 0.2) {
+        let back = quads.iter().take(3).find(|q| q.kind == BACKDROP);
+        if let Some(q) = back.filter(|q| q.a[2] > 0.5 && q.a[1] > 0.2) {
             self.blur(q.a[2] as u32, q.a[1]);
         }
-        let globals = [size.0, size.1, self.fade, self.atlas.width() as f32];
+        let mut globals = [0.0; GLOBALS];
+        globals[..4].copy_from_slice(&[size.0, size.1, self.fade, self.atlas.width() as f32]);
+        // Glass has to know what is behind it.
+        globals[4..].copy_from_slice(&match back {
+            Some(q) => [q.a[0], q.a[1], q.a[2], q.color[0], q.b[0], q.b[1], q.b[2], 0.0],
+            None => [0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        });
         let (buf, _) = slot.uniform.get_or_insert_with(|| self.uniform());
         self.queue.write_buffer(buf, 0, bytemuck::cast_slice(&globals));
         slot.count = quads.len() as u32;

@@ -1,14 +1,14 @@
 //! The stage: a full screen for the lyrics, with the time and the song around them.
 
-use crate::canvas::{Canvas, Ink, Pose, RectLook};
+use crate::canvas::{Canvas, Glass, Ink, Pose, RectLook};
 use crate::ease::*;
 use crate::frame::{Behind, Scenery};
 use crate::styles::{Room, STYLES};
-use crate::text::{FontId, Text};
+use crate::text::{FontId, Shape, Text};
 use crate::Quad;
 use glam::{vec2, Affine2, Vec2};
 use lyra_core::icons::Icon;
-use lyra_core::settings::{Backdrop, ClockFace};
+use lyra_core::settings::{Backdrop, ClockFace, Stage};
 use lyra_core::{Rgb, Settings, Theme};
 use std::f32::consts::{PI, TAU};
 
@@ -127,6 +127,25 @@ pub struct Scene<'a> {
     pub hint: &'a str,
 }
 
+/// What the clock is made of.
+#[derive(Clone, Copy)]
+struct Made {
+    ink: Rgb,
+    tint: Rgb,
+    /// Nothing if it is only painted.
+    glass: Option<Glass>,
+}
+
+impl Made {
+    fn new(s: &Stage, theme: &Theme, wall: f64) -> Made {
+        let ink = Rgb::WHITE.mix(theme.lyric, 0.1);
+        // The light comes from the upper left, and wanders a little, so that the edges live.
+        let lamp = -2.15 + 0.45 * ((wall / 19.0).fract() as f32 * TAU).sin();
+        let glass = Glass { tint: ink, alpha: 1.0, milk: 0.22, frost: 0.0, thick: s.thickness, lamp, shade: 0.0, shadow: 0.35 };
+        Made { ink, tint: theme.lyric.mix(Rgb::WHITE, 0.12), glass: s.glass.then_some(glass) }
+    }
+}
+
 /// The clock that goes with a style: one that needs the whole screen gets the small one.
 fn face_for(clock: Option<ClockFace>, style: usize) -> Option<ClockFace> {
     let style = &STYLES[style];
@@ -172,19 +191,30 @@ pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
     c.xf = Affine2::from_translation(drift);
     // Where a clock stands, and how high it is.
     let spot = |face: ClockFace| {
-        let (room, corner) = extent(face);
+        let (room, corner) = extent(face, g.glass);
         let x = if corner { MARGIN * u } else { size.x * 0.5 };
         let middle = if corner { x + room.x * 0.5 * u } else { x };
         (vec2(x, MARGIN * u), vec2(middle, (MARGIN + room.y * 0.5) * u), room.y)
     };
+    let made = Made::new(g, &s.theme, s.wall);
     let faces = [old, new].map(|style| face_for(face, style));
     let opens = smooth((s.age - 0.1) / 0.6);
     let rise = Affine2::from_translation(vec2(0.0, -1.5 * u * (1.0 - out_quart((s.age - 0.1) / 0.9))));
     if faces[0] == faces[1] || come >= 1.0 {
         if let Some(face) = faces[1] {
             c.alpha = s.alpha * opens;
-            c.with(rise, |c| clock(c, face, &s.time, spot(face).0, u, &s.theme));
+            c.with(rise, |c| clock(c, face, &s.time, spot(face).0, u, &made));
         }
+    } else if let (Some(both), Some(g)) = (alike(faces), &made.glass) {
+        c.with(rise, |c| {
+            c.alpha = s.alpha * opens;
+            let [from, to] = both.map(|face| Figures::of(c, face, spot(face).0, u, g));
+            from.toward(&to, in_out(come)).draw(c, &s.time);
+            for (face, much) in both.into_iter().zip([1.0 - smooth(come / 0.4), smooth((come - 0.6) / 0.4)]) {
+                c.alpha = s.alpha * opens * much;
+                dated(c, face, &s.time, spot(face).0, u, made.ink);
+            }
+        });
     } else {
         // One clock turns into the other on its way to where that has to be.
         let way = in_out(come);
@@ -195,13 +225,13 @@ pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
             let (at, own, tall) = spot(face);
             let to = Affine2::from_translation(middle) * Affine2::from_scale(Vec2::splat(high / tall)) * Affine2::from_translation(-own);
             c.alpha = s.alpha * opens * much;
-            c.with(rise * to, |c| clock(c, face, &s.time, at, u, &s.theme));
+            c.with(rise * to, |c| clock(c, face, &s.time, at, u, &made));
         }
     }
     if let Some(p) = s.song.as_ref().filter(|_| g.now_playing) {
         c.alpha = s.alpha * smooth((s.age - 0.25) / 0.6);
         let stays = |style: usize| (STYLES[style].room == Room::Middle) as u8 as f32;
-        playing(&mut c, p, lerp(stays(old), stays(new), smooth(come)), s.age, u, &s.theme);
+        playing(&mut c, p, lerp(stays(old), stays(new), smooth(come)), s.age, u, &made);
     }
     c.finish().quads
 }
@@ -242,13 +272,18 @@ pub fn toast(text: &mut Text, size: (f32, f32), words: &str, age: f32, theme: &T
     c.finish().quads
 }
 
-/// One clock alone, as large as `size` allows: for choosing between them.
-pub fn sample(text: &mut Text, size: Vec2, face: ClockFace, time: &Time, theme: &Theme) -> Vec<Quad> {
+/// One clock alone, as large as `size` allows: for choosing between them. `wall` is as in
+/// [`Scene`].
+pub fn sample(text: &mut Text, size: Vec2, face: ClockFace, time: &Time, theme: &Theme, stage: &Stage, wall: f64) -> Vec<Quad> {
     let mut c = Canvas::new(text, size);
-    let (room, corner) = extent(face);
+    if stage.glass {
+        // Glass is nothing without something behind it.
+        Scenery::colours(0.62, wall).draw(&mut c);
+    }
+    let (room, corner) = extent(face, stage.glass);
     let u = (size.x / (room.x + 4.0)).min(size.y / (room.y + 6.0));
     let x = if corner { (size.x - room.x * u) * 0.5 } else { size.x * 0.5 };
-    clock(&mut c, face, time, vec2(x, (size.y - room.y * u) * 0.5), u, theme);
+    clock(&mut c, face, time, vec2(x, (size.y - room.y * u) * 0.5), u, &Made::new(stage, theme, wall));
     c.finish().quads
 }
 
@@ -258,7 +293,7 @@ pub fn warm(text: &mut Text) {
         July August September October November December , 0123456789 :";
     let spoken = "o’clock twenty- thirty- forty- fifty- three four five six seven eight nine eleven";
     for (font, letters) in
-        [("sans-medium", LETTERS), ("sans-light", "0123456789 :"), ("condensed", "0123456789"), ("serif", spoken)]
+        [("sans-medium", LETTERS), ("sans", "0123456789 :"), ("sans-light", "0123456789 :"), ("condensed", "0123456789"), ("serif", spoken), ("rounded", spoken)]
     {
         let font = text.font(font);
         text.warm_text(font, letters);
@@ -266,21 +301,23 @@ pub fn warm(text: &mut Text) {
 }
 
 /// The size of a clock, and whether it is measured from its left corner or from its middle.
-fn extent(face: ClockFace) -> (Vec2, bool) {
+fn extent(face: ClockFace, glass: bool) -> (Vec2, bool) {
     match face {
-        ClockFace::Classic => (vec2(44.0, 15.8), false),
-        ClockFace::Stacked => (vec2(25.0, 17.4), true),
+        ClockFace::Classic => (if glass { vec2(52.0, 18.3) } else { vec2(44.0, 15.8) }, false),
+        ClockFace::Stacked => (if glass { vec2(27.0, 19.5) } else { vec2(25.0, 17.4) }, true),
         ClockFace::Flip => (vec2(28.4, 16.0), false),
         ClockFace::Dial => (vec2(17.0, 17.0), false),
-        ClockFace::Words => (vec2(71.0, 12.9), false),
-        ClockFace::Small => (vec2(17.5, 6.8), true),
+        ClockFace::Words => (vec2(if glass { 86.0 } else { 71.0 }, 12.9), false),
+        ClockFace::Small => (if glass { vec2(19.0, 7.2) } else { vec2(17.5, 6.8) }, true),
     }
 }
 
 /// `at` is the middle of its upper edge, or its upper left corner.
-fn clock(c: &mut Canvas, face: ClockFace, t: &Time, at: Vec2, u: f32, theme: &Theme) {
-    let ink = Rgb::WHITE.mix(theme.lyric, 0.1);
-    let tint = theme.lyric.mix(Rgb::WHITE, 0.12);
+fn clock(c: &mut Canvas, face: ClockFace, t: &Time, at: Vec2, u: f32, made: &Made) {
+    if let Some(g) = &made.glass {
+        return glass_clock(c, face, t, at, u, made, g);
+    }
+    let ink = made.ink;
     match face {
         ClockFace::Classic => {
             date(c, &t.date(), at + vec2(0.0, 1.8) * u, 2.4 * u, 0.5, ink);
@@ -289,9 +326,9 @@ fn clock(c: &mut Canvas, face: ClockFace, t: &Time, at: Vec2, u: f32, theme: &Th
             let row = Row { font, em: 15.8 * u, close: -0.022, space: 0.0, align: 0.5, from_end: true };
             row.turn(c, &signs(&was), &signs(&is), t.second, at + vec2(0.0, 15.8) * u, ink);
         }
-        ClockFace::Stacked => stacked(c, t, at, u, ink, tint),
-        ClockFace::Flip => flip(c, t, at, u, ink, tint),
-        ClockFace::Dial => dial(c, t, at, u, ink, tint),
+        ClockFace::Stacked => stacked(c, t, at, u, made),
+        ClockFace::Flip => flip(c, t, at, u, made),
+        ClockFace::Dial => dial(c, t, at, u, made),
         ClockFace::Words => {
             let font = c.text.font("serif");
             let row = Row { font, em: 10.6 * u, close: 0.0, space: 0.24, align: 0.5, from_end: false };
@@ -306,6 +343,89 @@ fn clock(c: &mut Canvas, face: ClockFace, t: &Time, at: Vec2, u: f32, theme: &Th
             date(c, &t.date(), at + vec2(0.1, 6.6) * u, 1.75 * u, 0.0, ink);
         }
     }
+}
+
+/// The same clocks in glass. Their figures are heavier, or there would be little to look through.
+fn glass_clock(c: &mut Canvas, face: ClockFace, t: &Time, at: Vec2, u: f32, made: &Made, g: &Glass) {
+    match face {
+        ClockFace::Classic | ClockFace::Small => {
+            Figures::of(c, face, at, u, g).draw(c, t);
+            dated(c, face, t, at, u, made.ink);
+        }
+        ClockFace::Stacked => stacked(c, t, at, u, made),
+        ClockFace::Flip => flip(c, t, at, u, made),
+        ClockFace::Dial => dial(c, t, at, u, made),
+        ClockFace::Words => {
+            let font = c.text.font("rounded");
+            let row = Row { font, em: 8.6 * u, close: 0.0, space: 0.3, align: 0.5, from_end: false };
+            row.flow(c, &t.before().spoken(), &t.spoken(), t.second, at + vec2(0.0, 7.6) * u, boldness(g) * 0.5, g);
+            date(c, &t.date(), at + vec2(0.0, 12.9) * u, 2.1 * u, 0.5, made.ink);
+        }
+    }
+}
+
+/// Hours and minutes in glass figures: large in the middle, small in the corner, or on the way
+/// from one to the other.
+struct Figures {
+    row: Row,
+    at: Vec2,
+    bold: f32,
+    glass: Glass,
+}
+
+/// Two clocks with the same figures, when they are of glass: one can grow into the other.
+fn alike(faces: [Option<ClockFace>; 2]) -> Option<[ClockFace; 2]> {
+    let both = [faces[0]?, faces[1]?];
+    both.iter().all(|f| matches!(f, ClockFace::Classic | ClockFace::Small)).then_some(both)
+}
+
+impl Figures {
+    fn of(c: &mut Canvas, face: ClockFace, at: Vec2, u: f32, g: &Glass) -> Figures {
+        let (font, bold) = (c.text.font("sans"), boldness(g));
+        let row = |em: f32, close: f32, align: f32| Row { font, em: em * u, close: close * bold, space: 0.0, align, from_end: true };
+        if face == ClockFace::Small {
+            // The smaller, the less can be seen of what is behind it.
+            let glass = g.tint(g.tint, g.milk * 1.5);
+            return Figures { row: row(5.4, 0.9, 0.0), at: at + vec2(0.2, 4.0) * u, bold: bold * 0.7, glass };
+        }
+        Figures { row: row(17.6, 1.3, 0.5), at: at + vec2(0.0, 17.0) * u, bold, glass: *g }
+    }
+
+    fn toward(&self, o: &Figures, way: f32) -> Figures {
+        let mix = |a: f32, b: f32| lerp(a, b, way);
+        let (a, b) = (&self.row, &o.row);
+        Figures {
+            row: Row { em: mix(a.em, b.em), close: mix(a.close, b.close), align: mix(a.align, b.align), ..*a },
+            at: self.at.lerp(o.at, way),
+            bold: mix(self.bold, o.bold),
+            glass: self.glass.tint(self.glass.tint, mix(self.glass.milk, o.glass.milk)),
+        }
+    }
+
+    fn draw(&self, c: &mut Canvas, t: &Time) {
+        let (was, is) = (t.before().short(), t.short());
+        self.row.flow(c, &signs(&was), &signs(&is), t.second, self.at, self.bold, &self.glass);
+    }
+}
+
+/// The date that goes with them.
+fn dated(c: &mut Canvas, face: ClockFace, t: &Time, at: Vec2, u: f32, ink: Rgb) {
+    match face {
+        ClockFace::Small => date(c, &t.date(), at + vec2(0.1, 7.0) * u, 1.75 * u, 0.0, ink),
+        _ => date(c, &t.date(), at + vec2(0.0, 1.8) * u, 2.4 * u, 0.5, ink),
+    }
+}
+
+/// How much is added to the strokes of glass figures, in ems: the thicker the glass, the more.
+fn boldness(g: &Glass) -> f32 {
+    0.015 + 0.04 * g.thick
+}
+
+/// The one letter of a sign, with its middle at `mid` on the baseline, for [`Canvas::glass`].
+fn single(c: &mut Canvas, font: FontId, sign: &str, mid: Vec2, em: f32) -> Option<(Shape, Vec2)> {
+    let shaped = c.text.shape(font, sign);
+    let (shape, d) = *shaped.letters.first()?.glyphs.first()?;
+    Some((shape, mid + (d - vec2(shaped.width * 0.5, 0.0)) * em))
 }
 
 fn date(c: &mut Canvas, words: &str, at: Vec2, em: f32, align: f32, ink: Rgb) {
@@ -375,25 +495,73 @@ impl Row {
         }
     }
 
+    /// The same in glass, where every letter flows into the one that takes its place.
+    #[allow(clippy::too_many_arguments)]
+    fn flow(&self, c: &mut Canvas, was: &[&str], is: &[&str], age: f32, at: Vec2, weight: f32, g: &Glass) {
+        let (old, new) = (self.places(c, was), self.places(c, is));
+        let from = |all: &[&str], k: usize| if self.from_end { all.len().checked_sub(k + 1) } else { (k < all.len()).then_some(k) };
+        for k in 0..was.len().max(is.len()) {
+            // Of each letter the shape, where its middle is, and how far from there it begins.
+            let mut letters = |all: &[&str], left: &[f32]| -> Vec<(Shape, f32, Vec2)> {
+                let Some(i) = from(all, k) else { return Vec::new() };
+                let shaped = c.text.shape(self.font, all[i]);
+                let up = raised(all[i], shaped.cap);
+                let one = |l: &crate::text::Letter| l.glyphs.first().map(|(s, d)| (*s, left[i] + l.x + l.w * 0.5, *d - vec2(l.w * 0.5, up)));
+                shaped.letters.iter().filter_map(one).collect()
+            };
+            let (a, b) = (letters(was, &old), letters(is, &new));
+            for i in 0..a.len().max(b.len()) {
+                let go = in_out((age - k as f32 * 0.08 - i as f32 * 0.03) / 0.85);
+                let (a, b) = (a.get(i), b.get(i));
+                let Some(x) = a.or(b).zip(b.or(a)).map(|(a, b)| lerp(a.1, b.1, go)) else { continue };
+                let place = |l: Option<&(Shape, f32, Vec2)>| l.map(|l| (l.0, at + (vec2(x, 0.0) + l.2) * self.em));
+                let same = matches!((a, b), (Some(a), Some(b)) if a.0 == b.0);
+                let (from, to) = (place(a).filter(|_| !same && go < 1.0), place(b));
+                c.glass(from, to, if same { 1.0 } else { go }, self.em, weight, g);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn part(&self, c: &mut Canvas, s: &str, at: Vec2, x: f32, y: f32, ink: Rgb, alpha: f32, blur: f32) {
         let shaped = c.text.shape(self.font, s);
-        // Between digits a colon stands higher than in a sentence.
-        let up = if s == ":" { shaped.cap * 0.5 - 0.27 } else { 0.0 };
+        let up = raised(s, shaped.cap);
         let ink = Ink::new(ink).alpha(alpha).blur(blur * self.em);
         c.word(&shaped, at + vec2(x, y - up) * self.em, self.em, |_, _| Some(Pose::still(ink)));
     }
 }
 
+/// How much higher than usual a sign stands: between digits a colon is higher than in a sentence.
+fn raised(s: &str, cap: f32) -> f32 {
+    if s == ":" { cap * 0.5 - 0.27 } else { 0.0 }
+}
+
 /// Hours over minutes, like the corner of a poster.
-fn stacked(c: &mut Canvas, t: &Time, at: Vec2, u: f32, ink: Rgb, tint: Rgb) {
+fn stacked(c: &mut Canvas, t: &Time, at: Vec2, u: f32, made: &Made) {
+    let Made { ink, tint, glass } = *made;
     let font = c.text.font("condensed");
+    let bold = glass.as_ref().map_or(0.0, boldness);
     let em = 11.5 * u;
     let shaped = c.text.shape(font, "0");
-    let (cap, cell) = (shaped.cap * em, shaped.width * em * 1.02);
+    let (cap, cell) = (shaped.cap * em, (shaped.width * 1.02 + bold * 1.7) * em);
+    // Glass figures are bolder all round.
+    let at = at + Vec2::splat(bold * em);
     let was = t.before();
     for (row, old, new, color) in [(0, was.shown_hour(), t.shown_hour(), ink), (1, was.minute, t.minute, tint)] {
-        let top = at.y + row as f32 * (cap + 1.3 * u);
+        let top = at.y + row as f32 * (cap + (1.3 + 14.0 * bold) * u);
+        if let Some(g) = glass {
+            let g = if row == 0 { g } else { g.tint(tint, 0.55) };
+            for place in 0..2 {
+                let digit = |n: u32| (if place == 0 { n / 10 } else { n % 10 }).to_string();
+                let (old, new) = (digit(old), digit(new));
+                let go = if old == new { 1.0 } else { in_out((t.second - (1 - place) as f32 * 0.08) / 0.85) };
+                let mid = vec2(at.x + (place as f32 + 0.5) * cell, top + cap);
+                let from = single(c, font, &old, mid, em).filter(|_| go < 1.0);
+                let to = single(c, font, &new, mid, em);
+                c.glass(from, to, go, em, bold, &g);
+            }
+            continue;
+        }
         // Each digit runs behind an edge, as on a counter.
         c.cut(top - 0.1 * u, top + cap + 0.1 * u, |c| {
             for place in 0..2 {
@@ -416,26 +584,27 @@ fn stacked(c: &mut Canvas, t: &Time, at: Vec2, u: f32, ink: Rgb, tint: Rgb) {
 }
 
 /// Two cards of split flaps.
-fn flip(c: &mut Canvas, t: &Time, at: Vec2, u: f32, ink: Rgb, tint: Rgb) {
-    date(c, &t.date(), at + vec2(0.0, 1.5) * u, 2.0 * u, 0.5, ink);
+fn flip(c: &mut Canvas, t: &Time, at: Vec2, u: f32, made: &Made) {
+    date(c, &t.date(), at + vec2(0.0, 1.5) * u, 2.0 * u, 0.5, made.ink);
     let half = vec2(6.8, 6.15) * u;
     let was = t.before();
     let hours = |t: &Time| if t.twelve { t.shown_hour().to_string() } else { format!("{:02}", t.hour) };
     let minutes = |t: &Time| format!("{:02}", t.minute);
     for (side, old, new) in [(-1.0, hours(&was), hours(t)), (1.0, minutes(&was), minutes(t))] {
         let mid = vec2(at.x + side * (half.x + 0.55 * u), at.y + 3.7 * u + half.y);
-        flap(c, mid, half, &old, &new, t.second, u, ink, tint);
+        flap(c, mid, half, &old, &new, t.second, u, made);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn flap(c: &mut Canvas, mid: Vec2, half: Vec2, old: &str, new: &str, age: f32, u: f32, ink: Rgb, tint: Rgb) {
+fn flap(c: &mut Canvas, mid: Vec2, half: Vec2, old: &str, new: &str, age: f32, u: f32, made: &Made) {
+    let Made { ink, tint, glass } = *made;
     let font = c.text.font("condensed");
     let em = 13.8 * u;
     let cap = c.text.shape(font, "0").cap * em;
     let top = Rgb(0.115, 0.108, 0.114).mix(tint, 0.05);
     let bottom = top.mix(BLACK, 0.28);
-    let radius = 1.5 * u;
+    let radius = if glass.is_some() { 2.6 } else { 1.5 } * u;
     c.rect(mid + vec2(0.0, 0.7 * u), half, RectLook::fill(BLACK.a(0.4)).radius(radius).feather(1.8 * u));
     // Half a card, folded about its middle until `tall` is left of it, and in shadow by `shade`.
     let mut leaf = |upper: bool, words: &str, tall: f32, shade: f32| {
@@ -444,7 +613,10 @@ fn flap(c: &mut Canvas, mid: Vec2, half: Vec2, old: &str, new: &str, age: f32, u
         c.with(fold, |c| {
             c.cut(from, to, |c| {
                 let dim = |r: Rgb| r.mix(BLACK, shade).a(1.0);
-                c.rect(mid, half, RectLook::fill(dim(top)).to(dim(bottom)).radius(radius));
+                match glass {
+                    Some(g) => c.pane(mid, half, radius, 1.5 * u, &Glass { shade, shadow: 0.0, ..g }),
+                    None => c.rect(mid, half, RectLook::fill(dim(top)).to(dim(bottom)).radius(radius)),
+                }
                 let plain = Ink { shadow: 0.0, ..Ink::new(ink.mix(BLACK, shade)) };
                 c.label(font, words, vec2(mid.x, mid.y + cap * 0.5), em, 0.5, plain);
             })
@@ -462,6 +634,12 @@ fn flap(c: &mut Canvas, mid: Vec2, half: Vec2, old: &str, new: &str, age: f32, u
         let angle = (fall - bounce) * PI;
         leaf(false, new, (-angle.cos()).max(0.001), 0.3 * angle.sin());
     }
+    if glass.is_some() {
+        // Only a cut, with light on its lower edge.
+        c.rect(mid, vec2(half.x, 0.08 * u), RectLook::fill(BLACK.a(0.55)));
+        c.rect(mid + vec2(0.0, 0.13 * u), vec2(half.x - 0.1 * u, 0.045 * u), RectLook::fill(Rgb::WHITE.a(0.3)));
+        return;
+    }
     // The gap between the halves, and the pins they turn on.
     c.rect(mid, vec2(half.x, 0.11 * u), RectLook::fill(BLACK.a(0.75)));
     for side in [-1.0, 1.0] {
@@ -470,12 +648,19 @@ fn flap(c: &mut Canvas, mid: Vec2, half: Vec2, old: &str, new: &str, age: f32, u
 }
 
 /// Hands on a dial, the second hand gliding.
-fn dial(c: &mut Canvas, t: &Time, at: Vec2, u: f32, ink: Rgb, tint: Rgb) {
+fn dial(c: &mut Canvas, t: &Time, at: Vec2, u: f32, made: &Made) {
+    let Made { ink, tint, glass } = *made;
     let r = 8.5 * u;
     let o = at + vec2(0.0, r);
     let toward = |turns: f32| Vec2::from_angle((turns - 0.25) * TAU);
-    c.dot(o, r, BLACK.a(0.3));
-    c.rect(o, Vec2::splat(r), RectLook::fill(ink.a(0.28)).radius(r).border(0.13 * u));
+    if let Some(g) = &glass {
+        c.pane(o, Vec2::splat(r), r, 1.9 * u, g);
+    } else {
+        c.dot(o, r, BLACK.a(0.3));
+        c.rect(o, Vec2::splat(r), RectLook::fill(ink.a(0.28)).radius(r).border(0.13 * u));
+    }
+    // On glass there is the rim, and everything else is within.
+    let (u, r) = if glass.is_some() { (u * 0.83, r * 0.83) } else { (u, r) };
     for i in 0..60 {
         let (len, width, alpha) = match i {
             i if i % 15 == 0 => (1.35, 0.32, 0.95),
@@ -507,50 +692,66 @@ fn dial(c: &mut Canvas, t: &Time, at: Vec2, u: f32, ink: Rgb, tint: Rgb) {
 
 /// What is playing, in the lower left corner. Where the lyrics need that room it only
 /// introduces each song, and comes back when the music is paused.
-fn playing(c: &mut Canvas, p: &Playing, stays: f32, open: f32, u: f32, theme: &Theme) {
+fn playing(c: &mut Canvas, p: &Playing, stays: f32, open: f32, u: f32, made: &Made) {
     let intro = 1.0 - smooth((p.age.min(open) - 9.0) / 1.2);
     let a = smooth(p.here) * intro.max(p.paused).max(stays);
     if a < 0.004 {
         return;
     }
-    let ink = Rgb::WHITE.mix(theme.lyric, 0.1);
+    let ink = made.ink;
     let half = Vec2::splat(4.4 * u);
     let mid = vec2(MARGIN * u + half.x, c.size.y - MARGIN * u - half.y);
-    c.rect(mid + vec2(0.0, 0.9 * u), half, RectLook::fill(BLACK.a(0.5 * a)).radius(1.2 * u).feather(2.2 * u));
-    c.cover(mid, half, 1.15 * u, a);
+    let left = mid.x + half.x + 2.0 * u;
+    let room = (30.0 * u).min(c.size.x - MARGIN * u - left);
+    let bar = if p.progress.is_some() { room.min(25.0 * u) } else { 0.0 };
+    let come = out_quart((p.age - 0.12) / 0.7);
+    if let Some(g) = &made.glass {
+        // A card of the same glass, as wide as the names need it. It scatters what is behind it,
+        // so that they can be read over anything.
+        let mut wide = |(title, artist): (&str, &str)| {
+            let [title, artist] = [("sans", title, 2.3 * u), ("sans-medium", artist, 1.75 * u)].map(|(font, words, em)| {
+                let font = c.text.font(font);
+                c.text.line(font, words).width * em
+            });
+            title.max(artist).max(bar).min(room)
+        };
+        let wide = lerp(wide(p.before), wide((p.title, p.artist)), come);
+        let pad = 1.6 * u;
+        let (lo, hi) = (mid - half - Vec2::splat(pad), vec2(left + wide + pad, mid.y + half.y + pad));
+        c.pane((lo + hi) * 0.5, (hi - lo) * 0.5, 3.0 * u, 1.3 * u, &Glass { frost: 0.8, milk: 0.1, ..*g }.alpha(a));
+    }
+    let round = if made.glass.is_some() { 1.6 } else { 1.15 } * u;
+    c.rect(mid + vec2(0.0, 0.9 * u), half, RectLook::fill(BLACK.a(if made.glass.is_some() { 0.3 } else { 0.5 } * a)).radius(1.2 * u).feather(2.2 * u));
+    c.cover(mid, half, round, a);
     let bare = (1.0 - smooth(p.cover)) * (1.0 - p.paused);
     if bare > 0.0 {
         let note = Ink { shadow: 0.0, ..Ink::new(ink).alpha(0.4 * bare * a) };
         c.icon(Icon { name: "music-notes", struck: false }, mid, 4.2 * u, &Pose::still(note));
     }
     if p.paused > 0.0 {
-        c.rect(mid, half, RectLook::fill(BLACK.a(0.55 * p.paused * a)).radius(1.15 * u));
+        c.rect(mid, half, RectLook::fill(BLACK.a(0.55 * p.paused * a)).radius(round));
         for side in [-0.75, 0.75] {
             let bar = mid + vec2(side * u, 0.0);
             c.rect(bar, vec2(0.36, 1.4) * u, RectLook::fill(Rgb::WHITE.a(p.paused * a)).radius(0.2 * u));
         }
     }
-    let left = mid.x + half.x + 2.0 * u;
-    let room = (30.0 * u).min(c.size.x - MARGIN * u - left);
     // Without a line for the progress, the names sit in the middle.
     let top = mid.y - half.y + if p.progress.is_some() { 0.0 } else { 1.1 * u };
     let mut names = |(title, artist): (&str, &str), x: f32, a: f32| {
         one_line(c, "sans", title, vec2(left + x, top + 2.55 * u), 2.3 * u, room, ink, a);
         one_line(c, "sans-medium", artist, vec2(left + x, top + 5.3 * u), 1.75 * u, room, ink, a * 0.68);
     };
-    let come = out_quart((p.age - 0.12) / 0.7);
     if p.age < 0.4 {
         names(p.before, -1.6 * u * in_cubic(p.age / 0.4), a * (1.0 - smooth(p.age / 0.32)));
     }
     names((p.title, p.artist), 1.8 * u * (1.0 - come), a * smooth((p.age - 0.12) / 0.45));
     if let Some(done) = p.progress {
         let (h, y) = (0.15 * u, mid.y + half.y - 0.5 * u);
-        let bar = |to: f32| (vec2(left + to * 0.5, y), vec2(to * 0.5, h));
-        let whole = room.min(25.0 * u);
-        let (at, size) = bar(whole);
+        let long = |to: f32| (vec2(left + to * 0.5, y), vec2(to * 0.5, h));
+        let (at, size) = long(bar);
         c.rect(at, size, RectLook::fill(ink.a(0.24 * a)).radius(h));
-        let (at, size) = bar((whole * sat(done)).max(h * 2.0));
-        c.rect(at, size, RectLook::fill(theme.lyric.mix(Rgb::WHITE, 0.12).a(a)).radius(h));
+        let (at, size) = long((bar * sat(done)).max(h * 2.0));
+        c.rect(at, size, RectLook::fill(made.tint.a(a)).radius(h));
     }
 }
 
@@ -599,6 +800,27 @@ mod tests {
             styles: (0, crate::styles::index(&settings.style), 1.0),
             song: Some(song),
             hint: "Press Esc",
+        }
+    }
+
+    #[test]
+    #[ignore = "prints how wide the clocks get"]
+    fn widths() {
+        let mut text = Text::new();
+        let size = vec2(1000.0, 1000.0);
+        for glass in [true, false] {
+            for face in FACES {
+                let mut most = (Vec2::MAX, Vec2::MIN);
+                for m in 0..24 * 60 {
+                    let mut c = Canvas::new(&mut text, size);
+                    let made = Made::new(&Stage { glass, thickness: 1.0, ..Default::default() }, &Theme::default(), 0.0);
+                    clock(&mut c, face, &at(m / 60, m % 60, 30.0), Vec2::ZERO, 10.0, &made);
+                    for p in c.finish().quads.iter().flat_map(|q| q.ink()) {
+                        most = (most.0.min(p), most.1.max(p));
+                    }
+                }
+                println!("{face:?} glass {glass}: {:?} to {:?}", most.0 / 10.0, most.1 / 10.0);
+            }
         }
     }
 
@@ -652,7 +874,7 @@ mod tests {
                     let next = s >= 60.0;
                     let (m, second) = (hour * 60 + minute + next as u32, if next { s - 60.0 } else { s });
                     let t = at(m / 60 % 24, m % 60, second);
-                    let quads = sample(&mut text, size, face, &t, &Theme::default());
+                    let quads = sample(&mut text, size, face, &t, &Theme::default(), &Stage { glass: false, ..Default::default() }, 0.0);
                     assert!(quads.iter().flat_map(|q| q.p).flatten().all(f32::is_finite));
                     let now = weigh(&quads, size);
                     if let Some((ink, mid)) = last.replace(now) {
@@ -664,15 +886,89 @@ mod tests {
         }
     }
 
+    /// The letters as the graphics card has them.
+    struct Atlas(usize, Vec<f32>);
+
+    impl Atlas {
+        fn of(text: &Text) -> Atlas {
+            let side = text.side as usize;
+            let mut all = vec![0.0; side * side];
+            for u in &text.uploads {
+                for (y, row) in u.data.chunks(u.w as usize).enumerate() {
+                    let at = (u.y as usize + y) * side + u.x as usize;
+                    all[at..at + row.len()].iter_mut().zip(row).for_each(|(to, d)| *to = half::f16::from_bits(*d).to_f32());
+                }
+            }
+            Atlas(side, all)
+        }
+
+        /// How much there is of a letter of glass, and where its middle is: `liquid` in the shader.
+        fn weigh(&self, q: &Quad) -> (f32, Vec2) {
+            const N: usize = 24;
+            let read = |uv: Vec2, r: [f32; 4]| {
+                let c = uv.clamp(vec2(r[0] + 0.5, r[1] + 0.5), vec2(r[2] - 0.5, r[3] - 0.5));
+                self.1[c.y as usize * self.0 + c.x as usize] - (uv - c).length()
+            };
+            let [bold, turn, dx, dy] = q.a;
+            let (o, all) = (vec2(q.uv[0], q.uv[1]), vec2(q.uv[2] - q.uv[0], q.uv[3] - q.uv[1]));
+            let corner = |k: usize| vec2(q.p[k][0], q.p[k][1]);
+            let (cell, area) = (all.max_element() / N as f32, (corner(2) - corner(0)).perp_dot(corner(3) - corner(0)).abs() / (N * N) as f32);
+            let mut sum = (0.0, Vec2::ZERO);
+            for k in 0..N * N {
+                let part = vec2((k % N) as f32 + 0.5, (k / N) as f32 + 0.5) / N as f32;
+                let uv = o + all * part;
+                let d = (1.0 - turn) * read(uv, q.b) + turn * read(uv + vec2(dx, dy), q.color2) + bold + 5.0 * turn * (1.0 - turn);
+                let ink = q.color[3] * sat(d / cell + 0.5) * area;
+                sum.0 += ink;
+                sum.1 += (corner(0) + (corner(2) - corner(0)) * part) * ink;
+            }
+            sum
+        }
+    }
+
+    #[test]
+    fn glass_flows_from_one_minute_to_the_next() {
+        let mut text = Text::new();
+        let size = vec2(1600.0, 900.0);
+        let mut films = Vec::new();
+        for face in [ClockFace::Classic, ClockFace::Stacked, ClockFace::Words] {
+            for (hour, minute) in [(12, 59), (9, 59), (13, 32), (21, 19)] {
+                let film = (0..180).map(|k| {
+                    let s = 59.9 + k as f32 / 120.0;
+                    let next = s >= 60.0;
+                    let m = hour * 60 + minute + next as u32;
+                    let time = at(m / 60 % 24, m % 60, if next { s - 60.0 } else { s });
+                    sample(&mut text, size, face, &time, &Theme::default(), &Stage::default(), 0.0)
+                });
+                films.push((format!("{face:?} after {hour}:{minute}"), film.collect::<Vec<_>>()));
+            }
+        }
+        let atlas = Atlas::of(&text);
+        for (name, film) in films {
+            let mut last: Option<(f32, Vec2)> = None;
+            for (k, quads) in film.iter().enumerate() {
+                let letters = quads.iter().filter(|q| q.kind == crate::canvas::GLASS).map(|q| atlas.weigh(q));
+                let (ink, sum) = letters.fold((0.0, Vec2::ZERO), |a, b| (a.0 + b.0, a.1 + b.1));
+                let mid = sum / ink;
+                if let Some((was, before)) = last.replace((ink, mid)) {
+                    let (change, moved) = ((ink - was) / ink, (mid - before).length());
+                    assert!(change.abs() < 0.05 && moved < 9.0, "{name}, picture {k}: {change} {moved}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_clock_fits_the_picture_of_itself() {
         let mut text = Text::new();
         let size = vec2(320.0, 180.0);
-        for face in FACES {
+        for (face, glass) in FACES.into_iter().flat_map(|f| [(f, 0.0), (f, 1.0), (f, -1.0)]) {
+            let made = Stage { glass: glass >= 0.0, thickness: glass, ..Default::default() };
             for (hour, minute) in [(12, 38), (0, 0), (23, 57), (19, 27)] {
-                for q in sample(&mut text, size, face, &at(hour, minute, 30.0), &Theme::default()) {
+                let quads = sample(&mut text, size, face, &at(hour, minute, 30.0), &Theme::default(), &made, 0.0);
+                for q in quads.iter().filter(|q| q.kind != crate::canvas::BACKDROP) {
                     let ok = q.ink().iter().all(|p| p.x > 0.0 && p.y > 0.0 && p.x < size.x && p.y < size.y);
-                    assert!(ok, "{face:?} at {hour}:{minute}: {:?}", q.ink());
+                    assert!(ok, "{face:?}, thickness {glass}, at {hour}:{minute}: {:?}", q.ink());
                 }
             }
         }

@@ -3,6 +3,10 @@ struct Globals {
     // From the cover before, at 0, to this one, at 1.
     fade: f32,
     atlas: f32,
+    // The picture behind everything, for glass to be seen through: its time, its blur, which one
+    // it is, below 0 for none, and how bright. Then how dark it is, and where the words are.
+    back: vec4f,
+    shade: vec4f,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var atlas: texture_2d<f32>;
@@ -75,6 +79,9 @@ fn noise(p: vec2f) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
 }
 
+// How bright each colour is to the eye.
+const LUMA: vec3f = vec3f(0.2126, 0.7152, 0.0722);
+const TAU: f32 = 6.2831853;
 // How far outside a letter its distances reach, in atlas texels.
 const SPREAD: f32 = 24.0;
 
@@ -241,12 +248,14 @@ fn blurred(t: texture_2d<f32>, uv: vec2f, depth: f32) -> vec3f {
 
 // A picture that fills the screen, drifting a little, out of focus by `blur`. `hazy` is the
 // same picture with that done already.
-fn filling(t: texture_2d<f32>, hazy: texture_2d<f32>, p: vec2f, screen: vec2f, time: f32, blur: f32) -> vec3f {
+// `frost` blurs it further, for glass that is not clear.
+fn filling(t: texture_2d<f32>, hazy: texture_2d<f32>, p: vec2f, screen: vec2f, time: f32, blur: f32, frost: f32) -> vec3f {
     let size = vec2f(textureDimensions(t, 0));
     let wide = screen.x / screen.y * size.y / size.x;
     let part = select(vec2f(wide, 1.0), vec2f(1.0, 1.0 / wide), wide > 1.0) * (0.92 + 0.03 * sin(time * 0.6));
     let uv = 0.5 + (p - 0.5) * part + (1.0 - part) * 0.25 * vec2f(sin(time * 0.4), cos(time * 0.5));
     let deep = depth(t, blur);
+    if frost > blur { return blurred(t, uv, depth(t, frost)); }
     // With at least four of its pixels to every one that is left of the picture.
     if max(size.x, size.y) <= 160.0 * exp2(floor(deep)) { return textureSampleLevel(hazy, smp, uv, 0.0).rgb; }
     // Never finer than the screen can show.
@@ -263,30 +272,116 @@ fn fs_haze(@builtin(position) at: vec4f) -> @location(0) vec4f {
     return vec4f(blurred(picture, at.xy / g.size, depth(picture, g.fade)), 1.0);
 }
 
-fn backdrop(v: V) -> vec3f {
-    let time = v.a.x;
-    let blur = v.a.y;
-    let kind = v.a.z;
-    let p = v.uv;
+// The picture behind everything at `p`, a share of the screen. `how` is its time, its blur and
+// which one it is, `shade` how dark it is and where the words are.
+fn scenery(p: vec2f, how: vec3f, shade: vec3f, screen: vec2f, frost: f32) -> vec3f {
+    let time = how.x;
+    let blur = how.y;
+    let kind = how.z;
     var c: vec3f;
     if kind < 0.5 {
         c = colours(p, time);
     } else if kind > 1.5 {
-        c = filling(picture, haze, p, v.m.xy, time, blur);
+        c = filling(picture, haze, p, screen, time, blur, frost);
     } else {
-        c = filling(cover, haze, p, v.m.xy, time, blur);
-        if g.fade < 1.0 { c = mix(filling(old_cover, old_haze, p, v.m.xy, time, blur), c, g.fade); }
+        c = filling(cover, haze, p, screen, time, blur, frost);
+        if g.fade < 1.0 { c = mix(filling(old_cover, old_haze, p, screen, time, blur, frost), c, g.fade); }
     }
-    let grey = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+    let grey = dot(c, LUMA);
     // Blur and shade both take some of the colour with them.
-    if kind > 0.5 { c = max(mix(vec3f(grey), c, 1.0 + 0.4 * blur + 0.3 * v.b.x), vec3f(0.0)); }
+    if kind > 0.5 { c = max(mix(vec3f(grey), c, 1.0 + 0.4 * blur + 0.3 * shade.x), vec3f(0.0)); }
     // Bright parts give way most, and what is behind the words more than the rest.
-    let dark = v.b.x;
-    let far = (p - v.b.yz) / vec2f(0.42, 0.26);
+    let far = (p - shade.yz) / vec2f(0.42, 0.26);
     let words = exp(-dot(far, far) * 0.5);
-    c *= (1.0 - 0.42 * dark) / (1.0 + dark * (2.1 * grey + 0.9 * words));
+    c *= (1.0 - 0.42 * shade.x) / (1.0 + shade.x * (2.1 * grey + 0.9 * words));
     let corner = 1.0 - 1.1 * dot(p - 0.5, p - 0.5);
-    return c * v.color.rgb * corner + (noise(v.pos.xy) - 0.5) / 160.0;
+    return c * corner;
+}
+
+// The same as it is seen from in front of it, at a place in pixels.
+fn behind(at: vec2f, frost: f32) -> vec3f {
+    let p = at / g.size;
+    // On a black stage glass still has the colours of the cover in it.
+    if g.back.z < -0.5 { return colours(p, 0.0) * 0.2; }
+    return scenery(p, g.back.xyz, g.shade.xyz, g.size, frost) * g.back.w;
+}
+
+// Thick glass with a round rim. `at` is the place in pixels, `deep` how far inside the edge it is
+// as a share of the rim, and `out` the way to that edge, shorter where another is as near. `rim`
+// and `thick` are in pixels, and `lamp` is the angle the light comes from.
+fn glass(at: vec2f, deep: f32, out: vec2f, rim: f32, thick: f32, tint: vec3f, milk: f32, frost: f32, lamp: f32) -> vec3f {
+    let y = 1.0 - clamp(deep, 0.0, 1.0);
+    // The rim is a quarter of a squircle: upright at the edge, and flat well before the middle.
+    let rest = max(1.0 - y * y * y * y, 0.002);
+    let rise = sqrt(sqrt(rest));
+    let n = normalize(vec3f(out * (y * y * y * rise / rest), 1.0));
+    let to = vec2f(cos(lamp), sin(lamp));
+    let lit = dot(out, to);
+    var c: vec3f;
+    if y <= 0.0 {
+        c = behind(at, frost);
+    } else {
+        // Light turns towards the thick part, and each colour a little differently.
+        let into = refract(vec3f(0.0, 0.0, -1.0), n, 0.667);
+        let bend = into.xy / max(-into.z, 0.2) * (thick + rim * rise);
+        c = vec3f(behind(at + bend * 0.9, frost).r, behind(at + bend, frost).g, behind(at + bend * 1.1, frost).b);
+        // It is packed closer there, and brighter.
+        c *= 1.0 + 0.7 * y * y;
+    }
+    c = max(mix(vec3f(dot(c, LUMA)), c, 1.3), vec3f(0.0));
+    c = mix(c, tint, milk);
+    // Over something dark it has a little light of its own, or nobody could read it.
+    c += tint * (0.24 + milk) * max(0.34 - dot(c, LUMA), 0.0);
+    // Something bright is mirrored in all of it, and wanders with the light.
+    let sheen = 0.5 + 0.5 * cos(TAU * (dot(at, vec2f(0.8, 0.6)) / g.size.y * 1.7 - lamp * 1.1));
+    c += tint * 0.1 * pow(sheen, 6.0);
+    if y <= 0.0 { return clamp(c, vec3f(0.0), vec3f(1.0)); }
+    // Light gathers towards the edge, and more of it where it comes from.
+    let around = colours(vec2f(0.5) + n.xy * 0.45, g.back.x);
+    let gather = y * y * y * (0.5 + 0.5 * lit);
+    c += (1.0 - c) * mix(around, tint, 0.5) * gather * 0.55;
+    c *= 1.0 - 0.3 * y * y * clamp(-lit, 0.0, 1.0);
+    // What is around it is mirrored in the rim, the more the steeper it gets.
+    let steep = pow(1.0 - n.z, 3.0);
+    c += (1.0 - c) * (around * 0.7 + 0.3) * steep * (0.25 + 0.6 * clamp(0.5 + 0.5 * lit, 0.0, 1.0));
+    // The light itself, and what of it comes out at the other side.
+    let near = normalize(normalize(vec3f(to * 0.8, 0.6)) + vec3f(0.0, 0.0, 1.0));
+    c += (1.0 - c) * 0.5 * pow(max(dot(n, near), 0.0), 40.0);
+    // A bright line along the very edge, where it faces the light or looks away from it.
+    let line = 1.0 - smoothstep(0.35, 1.0, deep * rim / min(max(1.7, rim * 0.13), rim * 0.4));
+    let bright = 0.2 + 0.8 * pow(abs(lit), 1.5) * select(0.75, 1.0, lit > 0.0);
+    // Warm on one side of the light, and cool on the other.
+    let hue = 0.5 + 0.5 * (out.x * to.y - out.y * to.x);
+    return clamp(mix(c, mix(vec3f(0.88, 0.95, 1.0), vec3f(1.0, 0.95, 0.88), hue), line * bright), vec3f(0.0), vec3f(1.0));
+}
+
+// How deep inside a slab a place is, negative outside, and the way to its edge. Its corners are
+// rounder than a circle's, unless it is one.
+fn slab(p: vec2f, half: vec2f, r: f32) -> vec3f {
+    let q = abs(p) - half + r;
+    let e = select(2.5, 2.0, r > 0.96 * min(half.x, half.y));
+    let c = max(q, vec2f(0.0));
+    let side = sign(p);
+    if q.x <= 0.0 || q.y <= 0.0 {
+        let across = q.x > q.y;
+        return vec3f(r - max(q.x, q.y), select(vec2f(0.0, side.y), vec2f(side.x, 0.0), across));
+    }
+    let long = pow(pow(c.x, e) + pow(c.y, e), 1.0 / e);
+    return vec3f(r - long, normalize(pow(c / long, vec2f(e - 1.0))) * side);
+}
+
+fn backdrop(v: V) -> vec3f {
+    return scenery(v.uv, v.a.xyz, v.b.xyz, v.m.xy, 0.0) * v.color.rgb + (noise(v.pos.xy) - 0.5) / 160.0;
+}
+
+// How deep inside a letter of glass a place is, in texels, while it turns into another one.
+fn liquid(v: V, uv: vec2f) -> f32 {
+    let turn = v.a.y;
+    var d = 0.0;
+    if turn < 1.0 { d += (1.0 - turn) * glyph(uv, v.b); }
+    if turn > 0.0 { d += turn * glyph(uv + v.a.zw, v.color2); }
+    // On its way it gathers like a drop, or it would tear.
+    return d + v.a.x + 5.0 * turn * (1.0 - turn);
 }
 
 // A thread along the curve from (0, 0) to (a.x, 0), pulled towards a.yz.
@@ -407,8 +502,50 @@ fn fs(v: V) -> @location(0) vec4f {
     } else if kind < 4.5 {
         let b = backdrop(v);
         return vec4f(b * v.color.a, v.color.a);
-    } else {
+    } else if kind < 5.5 {
         return thread(v, dx, dy, unit) * in_band(v);
+    } else {
+        let thick = v.m.y;
+        var d: f32;
+        var under: f32;
+        var seen = vec3f(0.0);
+        if kind < 6.5 {
+            let s = slab(v.uv, v.a.xy, v.a.z);
+            d = s.x;
+            if d > -unit {
+                let out = vec2f(dot(s.yz, dx), dot(s.yz, dy)) / unit;
+                let rim = v.a.w;
+                let milk = v.b.x * (1.0 - 0.3 * v.uv.y / v.a.y);
+                seen = glass(v.at, d / rim, out, rim / unit, rim * (0.6 + 2.6 * thick) / unit, c.rgb, milk, v.color2.x, v.m.x);
+                seen *= 1.0 - v.m.z;
+            }
+            let low = slab(v.uv - dy * v.a.w * 0.45 / unit, v.a.xy, v.a.z).x;
+            let soft = clamp(1.0 + min(low, 0.0) / (v.a.w * 1.9), 0.0, 1.0);
+            under = v.color2.y * soft * soft;
+        } else {
+            d = liquid(v, v.uv);
+            // Of the letter's own size: as much of its strokes as there is.
+            let rim = 6.0 + 6.0 * thick;
+            if d > -unit {
+                let e = 1.2;
+                let slope = vec2f(
+                    liquid(v, v.uv + vec2f(e, 0.0)) - liquid(v, v.uv - vec2f(e, 0.0)),
+                    liquid(v, v.uv + vec2f(0.0, e)) - liquid(v, v.uv - vec2f(0.0, e)),
+                ) / (2.0 * e);
+                let out = -vec2f(dot(slope, dx), dot(slope, dy)) / unit;
+                let shade = floor(v.m.z) / 100.0;
+                // It is lightest at the top.
+                let down = (v.uv.y - v.b.y - SPREAD) / max(v.b.w - v.b.y - 2.0 * SPREAD, 1.0);
+                let milk = fract(v.m.z) * (1.5 - clamp(down, 0.0, 1.0));
+                seen = glass(v.at, d / rim, out, rim / unit, (6.0 + 40.0 * thick) / unit, c.rgb, milk, 0.0, v.m.x);
+                seen *= 1.0 - shade;
+            }
+            let low = liquid(v, v.uv - dy * 3.0 / unit);
+            let soft = clamp(1.0 + min(low, 0.0) / (SPREAD * 0.85), 0.0, 1.0);
+            under = 0.3 * soft * soft * soft;
+        }
+        k = clamp(d / unit + 0.5, 0.0, 1.0);
+        return vec4f(seen * k, k + (1.0 - k) * under) * c.a * in_band(v);
     }
     return vec4f(c.rgb * k, k) * in_band(v);
 }

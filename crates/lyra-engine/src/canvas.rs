@@ -1,6 +1,6 @@
 //! What styles draw on: letters, boxes, lines and pictures, each a quad for the GPU.
 
-use crate::ease::smooth;
+use crate::ease::{lerp, smooth};
 use crate::soul::tremble;
 use crate::text::{Entry, FontId, Shape, Shaped, Text, EM, SPREAD};
 use bytemuck::{Pod, Zeroable};
@@ -17,6 +17,9 @@ pub const IMAGE: f32 = 2.0;
 pub const LIGHT: f32 = 3.0;
 pub const BACKDROP: f32 = 4.0;
 pub const THREAD: f32 = 5.0;
+/// A slab of glass, and a letter made of it.
+pub const PANE: f32 = 6.0;
+pub const GLASS: f32 = 7.0;
 
 /// One instance for the shader. Corners go clockwise from the top left: x, y, the
 /// perspective divisor, and one number each of the band the quad is cut to.
@@ -161,6 +164,38 @@ impl RectLook {
     }
     pub fn blur(mut self, b: f32) -> Self {
         self.blur = b;
+        self
+    }
+}
+
+/// Thick, clear glass with a round rim. The picture behind the stage shows through it, bent at
+/// the edges, and it catches the light.
+#[derive(Clone, Copy, Debug)]
+pub struct Glass {
+    pub tint: Rgb,
+    pub alpha: f32,
+    /// How milky it is; 0 is as clear as water.
+    pub milk: f32,
+    /// How much it scatters what is behind it. Letters are always clear.
+    pub frost: f32,
+    /// 0 to 1.
+    pub thick: f32,
+    /// Where the light comes from, as an angle on the screen.
+    pub lamp: f32,
+    /// How much of the light is taken away from it.
+    pub shade: f32,
+    /// How dark its own shadow is. Only for a [`pane`](Canvas::pane): letters always have one.
+    pub shadow: f32,
+}
+
+impl Glass {
+    pub fn alpha(mut self, a: f32) -> Self {
+        self.alpha *= a;
+        self
+    }
+    pub fn tint(mut self, c: Rgb, milk: f32) -> Self {
+        self.tint = c;
+        self.milk = milk;
         self
     }
 }
@@ -372,11 +407,11 @@ impl<'a> Canvas<'a> {
     }
 
     /// Remembers a shape for motion blur: its name, a point that moves with it, and its quads.
-    fn note(&mut self, key: u64, first: usize, middle: Vec2, letter: bool) {
+    fn note(&mut self, key: u64, first: usize, middle: Vec2, loose: bool) {
         let n = self.quads.len() - first;
         if n > 0 || self.ghost {
             let p = self.project(middle);
-            self.drew.push(Drew { key, first: first as u32, n: n as u32, at: vec2(p[0], p[1]), letter });
+            self.drew.push(Drew { key, first: first as u32, n: n as u32, at: vec2(p[0], p[1]), loose });
         }
     }
 
@@ -519,8 +554,9 @@ impl<'a> Canvas<'a> {
         if look.color[3].max(look.color2[3]) < 0.004 || half.x <= 0.0 || half.y <= 0.0 {
             return;
         }
+        let loose = self.camera.is_none() && half.x < self.size.x * 0.22 && half.y < self.size.y * 0.15;
         if self.ghost {
-            return self.note(key, 0, center, false);
+            return self.note(key, 0, center, loose);
         }
         let pad = look.feather + look.blur * 1.6 + 1.5;
         let out = half + Vec2::splat(pad);
@@ -543,7 +579,71 @@ impl<'a> Canvas<'a> {
         };
         let first = self.quads.len();
         self.push(self.corners(center - u - v, u * 2.0, v * 2.0), q);
+        self.note(key, first, center, loose);
+    }
+
+    /// A slab of glass with round corners.
+    pub fn pane(&mut self, center: Vec2, half: Vec2, radius: f32, rim: f32, g: &Glass) {
+        let key = self.name();
+        let alpha = g.alpha * self.alpha;
+        if alpha < 0.004 || half.x <= 0.0 || half.y <= 0.0 {
+            return;
+        }
+        if self.ghost {
+            return self.note(key, 0, center, false);
+        }
+        // Its shadow falls a little below it.
+        let out = half + Vec2::splat(rim * 2.4 + 2.0);
+        let q = Quad {
+            p: [[0.0; 4]; 4],
+            uv: [-out.x, -out.y, out.x, out.y],
+            color: g.tint.a(alpha),
+            color2: [g.frost, g.shadow, 0.0, 0.0],
+            a: [half.x, half.y, radius.min(half.x).min(half.y), rim],
+            b: [g.milk, 0.0, 0.0, 0.0],
+            motion: [g.lamp, g.thick],
+            blur: g.shade,
+            kind: PANE,
+        };
+        let first = self.quads.len();
+        self.push(self.corners(center - out, vec2(out.x * 2.0, 0.0), vec2(0.0, out.y * 2.0)), q);
         self.note(key, first, center, false);
+    }
+
+    /// A letter of glass on its way from one shape, at 0, to another, at 1. Either may be
+    /// missing: then it grows out of nothing, or thins away. Each has its origin on the
+    /// baseline, in pixels. `weight` is extra boldness, in ems.
+    pub fn glass(&mut self, from: Option<(Shape, Vec2)>, to: Option<(Shape, Vec2)>, turn: f32, em: f32, weight: f32, g: &Glass) {
+        let key = self.name();
+        let alpha = g.alpha * self.alpha;
+        let Some(((a, at), (b, there))) = from.or(to).zip(to.or(from)) else { return };
+        if alpha < 0.004 || self.ghost {
+            return;
+        }
+        let (Some(a), Some(b)) = (self.text.entry(a), self.text.entry(b)) else { return };
+        // What is missing is the other one, so thin that nothing is left of it.
+        let gone = |o: &Option<_>| if o.is_some() { weight * EM } else { -9.0 };
+        let bold = lerp(gone(&from), gone(&to), turn);
+        let alpha = alpha * smooth(lerp(from.is_some() as u8 as f32, to.is_some() as u8 as f32, turn) * 1.7);
+        // Both boxes in pixels, and one around them.
+        let (lo, hi) = ((at + a.min * em).min(there + b.min * em), (at + a.max * em).max(there + b.max * em));
+        let texel = |e: &Entry, o: Vec2, p: Vec2| vec2(e.uv[0], e.uv[1]) + ((p - o) / em - e.min) * EM;
+        let (first, last, other) = (texel(&a, at, lo), texel(&a, at, hi), texel(&b, there, lo));
+        let q = Quad {
+            p: [[0.0; 4]; 4],
+            uv: [first.x, first.y, last.x, last.y],
+            color: g.tint.a(alpha),
+            color2: b.uv,
+            a: [bold, turn, other.x - first.x, other.y - first.y],
+            b: a.uv,
+            // Which leaves no room for how milky it is but beside the shade.
+            motion: [g.lamp, g.thick],
+            blur: (g.shade.clamp(0.0, 0.99) * 100.0).floor() + g.milk.clamp(0.0, 0.99),
+            kind: GLASS,
+        };
+        let start = self.quads.len();
+        self.push(self.corners(lo, vec2(hi.x - lo.x, 0.0), vec2(0.0, hi.y - lo.y)), q);
+        self.note(key, start, (lo + hi) * 0.5, true);
     }
 
     /// Inside [`in_space`](Self::in_space): a box standing on the ground. `foot` goes clockwise
@@ -720,8 +820,9 @@ pub(crate) struct Drew {
     pub first: u32,
     pub n: u32,
     pub at: Vec2,
-    /// A letter or an icon.
-    pub letter: bool,
+    /// It can go its own way: a letter, an icon, or a box that is no larger than a few words
+    /// and not part of the ground.
+    pub loose: bool,
 }
 
 pub struct Drawn {
@@ -818,16 +919,20 @@ pub(crate) fn grow(q: &mut Quad, across: Vec2, down: Vec2, m: Vec2) {
 
 #[cfg(test)]
 impl Quad {
-    /// The corners of what can be seen: of a letter, or a piece of one, without the empty rim.
+    /// The corners of what can be seen: of a letter, or a piece of one, without the empty rim,
+    /// and of glass without its shadow.
     pub(crate) fn ink(&self) -> [Vec2; 4] {
         let p = self.p.map(|p| vec2(p[0], p[1]));
-        if self.kind != GLYPH {
-            return p;
-        }
-        let ([x0, y0, x1, y1], b) = (self.uv, self.b);
+        let ([x0, y0, x1, y1], b, a) = (self.uv, self.b, self.a);
+        let (b, rim) = match self.kind {
+            GLYPH => (b, SPREAD),
+            GLASS => (b, SPREAD - a[0]),
+            PANE => ([-a[0], -a[1], a[0], a[1]], 0.0),
+            _ => return p,
+        };
         let at = |x: f32, y: f32| p[0] + (p[1] - p[0]) * ((x - x0) / (x1 - x0)) + (p[3] - p[0]) * ((y - y0) / (y1 - y0));
-        let (l, r) = ((b[0] + SPREAD).clamp(x0, x1), (b[2] - SPREAD).clamp(x0, x1));
-        let (t, b) = ((b[1] + SPREAD).clamp(y0, y1), (b[3] - SPREAD).clamp(y0, y1));
+        let (l, r) = ((b[0] + rim).clamp(x0, x1), (b[2] - rim).clamp(x0, x1));
+        let (t, b) = ((b[1] + rim).clamp(y0, y1), (b[3] - rim).clamp(y0, y1));
         [at(l, t), at(r, t), at(r, b), at(l, b)]
     }
 }

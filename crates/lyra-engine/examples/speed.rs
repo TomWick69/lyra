@@ -112,9 +112,14 @@ fn main() {
         light::draw(&mut c, &Settings::default().light, [&theme; 2], &run, [[0.0; 2].into(), SIZE.into()], 1.0);
         c.finish().quads
     });
-    for (name, backdrop) in [("stage, album art", Backdrop::Art), ("stage, colours", Backdrop::Cover)] {
+    for (name, backdrop, glass) in [
+        ("stage, album art", Backdrop::Art, true),
+        ("stage, painted", Backdrop::Art, false),
+        ("stage, colours", Backdrop::Cover, true),
+    ] {
         let mut settings = Settings::default();
         settings.stage.backdrop = backdrop;
+        settings.stage.glass = glass;
         row(name, &|text, t| {
             let time = stage::Time { hour: 13, minute: 32, second: 20.0, day: 22, month: 12, weekday: 2, ..Default::default() };
             let song = stage::Playing {

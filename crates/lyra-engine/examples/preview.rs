@@ -5,7 +5,7 @@
 //! flags: light, shutter (average 5 frames, as a phone camera would), bg=RRGGBB, title=..., font=...,
 //! camera=0..1, cover=FILE, picture=FILE, dim=0..1 (the cover's colours behind),
 //! stage=classic|stacked|flip|dial|words|small|none, with backdrop=black|art|cover|picture, blur=0..1,
-//! opacity=0..1, dark=0..1, time=H:M:S, 24h, paused=0..1
+//! opacity=0..1, dark=0..1, time=H:M:S, 24h, paused=0..1, solid, thick=0..1
 
 use lyra_core::settings::{Backdrop, ClockFace, Stage};
 use lyra_core::{demo, parse, Rgb, Settings, Song, Theme, Track, Vibe};
@@ -71,6 +71,8 @@ fn main() {
         blur: share("blur", day.blur),
         opacity: share("opacity", day.opacity),
         darkness: share("dark", day.darkness),
+        glass: !flag("solid"),
+        thickness: share("thick", day.thickness),
         ..day.clone()
     });
     let time: Vec<f64> = opt("time").unwrap_or("13:32:20").split(':').map(|n| n.parse().unwrap()).collect();
@@ -174,11 +176,7 @@ fn main() {
                         wall: t,
                         age: t as f32,
                         art: 1.0,
-                        styles: {
-                            let now = edit.at(t);
-                            let shot = &edit.shots[now];
-                            (edit.shots[now.max(1) - 1].style, shot.style, ((t - shot.from) / 0.8).clamp(0.0, 1.0) as f32)
-                        },
+                        styles: edit.change(t).unwrap_or((s, s, 1.0)),
                         song: Some(playing),
                         hint: "",
                     };

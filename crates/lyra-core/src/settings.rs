@@ -131,6 +131,10 @@ pub enum ClockFace {
 pub struct Stage {
     pub clock: bool,
     pub face: ClockFace,
+    /// The clock, and the card with the song, are made of clear glass that bends what is behind it.
+    pub glass: bool,
+    /// How thick that glass is, 0 to 1.
+    pub thickness: f32,
     /// The cover, title and progress in the corner.
     pub now_playing: bool,
     pub backdrop: Backdrop,
@@ -150,6 +154,8 @@ impl Default for Stage {
         Stage {
             clock: true,
             face: ClockFace::Classic,
+            glass: true,
+            thickness: 0.6,
             now_playing: true,
             backdrop: Backdrop::Art,
             picture: String::new(),
