@@ -246,15 +246,16 @@ pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
             }
         });
     } else {
-        // One clock turns into the other on its way to where that has to be.
+        // The clock turns over on its way, and the other one is on its back.
         let way = in_out(come);
+        let turn = (way * PI).cos();
         let ends = [faces[0].or(faces[1]), faces[1].or(faces[0])].map(|f| spot(f.unwrap_or(ClockFace::Small)));
         let (middle, high) = (ends[0].1.lerp(ends[1].1, way), lerp(ends[0].2, ends[1].2, way));
-        for (face, much) in [(faces[0], 1.0 - smooth((come - 0.2) / 0.4)), (faces[1], smooth((come - 0.4) / 0.4))] {
-            let Some(face) = face.filter(|_| much > 0.0) else { continue };
+        if let Some(face) = faces[(turn < 0.0) as usize].filter(|_| turn.abs() > 0.03) {
             let (at, own, tall) = spot(face);
-            let to = Affine2::from_translation(middle) * Affine2::from_scale(Vec2::splat(high / tall)) * Affine2::from_translation(-own);
-            c.alpha = s.alpha * opens * much;
+            let size = vec2(turn.abs(), 1.0) * high / tall;
+            let to = Affine2::from_translation(middle) * Affine2::from_scale(size) * Affine2::from_translation(-own);
+            c.alpha = s.alpha * opens;
             c.with(rise * to, |c| clock(c, face, &s.time, at, u, &made));
         }
     }
