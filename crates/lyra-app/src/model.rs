@@ -63,6 +63,9 @@ type Cover = Option<(Arc<Vec<u8>>, Theme)>;
 pub const COVER_GOES: f32 = 0.9;
 /// Seconds one takes to come where there was none. Until then the colours are nobody's.
 pub const COVER_COMES: f32 = 0.35;
+/// How long the first words wait for a cover to have the colours of. Some songs have none, and
+/// it takes a while to be sure of that.
+const PATIENCE: Duration = Duration::from_millis(600);
 
 /// The picture that stands for the cover.
 #[derive(Clone, Copy, PartialEq)]
@@ -307,11 +310,25 @@ impl Model {
 
     /// How far the change from the last cover to this one has come, 0 to 1.
     pub fn cover_fade(&self, now: Instant) -> f32 {
+        if self.theme_takes <= 0.0 {
+            return 1.0;
+        }
         lyra_engine::ease::smooth(now.saturating_duration_since(self.theme_at).as_secs_f32() / self.theme_takes)
     }
 
     pub fn cover_theme(&self, now: Instant) -> Theme {
         self.theme_from.mix(self.theme_to, self.cover_fade(now))
+    }
+
+    /// Nobody has seen the last cover or its colours, so there is nothing to blend.
+    pub fn skip_fade(&mut self) {
+        self.theme_takes = 0.0;
+    }
+
+    /// Whether a song has only just come, and its cover, which would be the first, has not.
+    pub fn waits_for_cover(&self, now: Instant) -> bool {
+        let known = self.cover.is_some() || self.given.0 == self.key;
+        self.has_song() && !known && now.saturating_duration_since(self.track_at) < PATIENCE
     }
 
     fn set_cover(&mut self, new: Cover) {
@@ -1063,6 +1080,29 @@ mod tests {
     }
 
     #[test]
+    fn the_first_words_wait_for_a_cover_but_not_for_long() {
+        let mut m = model();
+        let soon = |m: &Model| m.track_at + Duration::from_millis(100);
+        assert!(!m.waits_for_cover(soon(&m)), "nothing plays");
+        let key = |title: &str| playing(title, 5.0, true).track.key();
+        m.on_player(Event::Playing(Some(playing("One", 5.0, true))));
+        assert!(m.waits_for_cover(soon(&m)) && !m.waits_for_cover(m.track_at + PATIENCE));
+        m.on_player(Event::Art(key("One"), None));
+        settle(&mut m, |m| m.given.0 == key("One"));
+        assert!(!m.waits_for_cover(soon(&m)), "it has none");
+        m.on_player(Event::Playing(Some(playing("Two", 5.0, true))));
+        assert!(m.waits_for_cover(soon(&m)));
+        m.on_player(Event::Art(key("Two"), Some(png([200, 40, 40]))));
+        settle(&mut m, |m| m.cover.is_some());
+        assert!(!m.waits_for_cover(soon(&m)));
+        // From then on there is always one to have the colours of.
+        m.on_player(Event::Playing(Some(playing("Three", 5.0, true))));
+        assert!(!m.waits_for_cover(soon(&m)));
+        m.start_demo();
+        assert!(!m.waits_for_cover(soon(&m)));
+    }
+
+    #[test]
     fn the_first_cover_is_there_sooner() {
         let mut m = model();
         let cover = |v: u8| Some((Arc::new(vec![v; 4]), Theme::default()));
@@ -1071,6 +1111,11 @@ mod tests {
         assert_eq!((after(&m, 0.0), after(&m, 0.4)), (0.0, 1.0));
         m.set_cover(cover(2));
         assert!(after(&m, 0.4) < 0.5 && after(&m, 0.95) == 1.0);
+        // Where nobody has seen anything, it is there at once.
+        m.skip_fade();
+        assert_eq!(after(&m, 0.0), 1.0);
+        m.set_cover(cover(3));
+        assert_eq!(after(&m, 0.0), 0.0);
     }
 
     #[test]

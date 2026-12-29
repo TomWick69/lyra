@@ -109,6 +109,8 @@ pub struct App {
     cover_in: f32,
     song_in: f32,
     paused_in: f32,
+    /// The colours that were on the screen last.
+    theme: Theme,
     toast: Option<(String, Instant)>,
     /// The words on screen, and those that were until the song or the style changed.
     scroll: Option<Scroll>,
@@ -165,6 +167,7 @@ impl App {
             cover_in: 0.0,
             song_in: 0.0,
             paused_in: 0.0,
+            theme: Theme::default(),
             toast: None,
             scroll: None,
             leaving: None,
@@ -471,6 +474,13 @@ impl App {
         self.text.warm_poll();
         m.want_picture();
         let mut e = gfx.engine.lock().unwrap();
+        let dark = match &self.stage {
+            Some(s) => now.saturating_duration_since(s.since).as_secs_f32() < STAGE_IN * 0.4,
+            None => self.lyrics_in <= 0.0 && self.light_in <= 0.0 && !seen,
+        };
+        if dark {
+            m.skip_fade();
+        }
         e.gpu.fade = m.cover_fade(now);
         if let Some(p) = m.picture.take() {
             e.gpu.set_picture(&p);
@@ -537,6 +547,9 @@ impl App {
         if self.model.is_playing() || self.overlays.iter().any(|o| o.shown) {
             next = next.min(now + Duration::from_millis(500));
         }
+        if self.model.waits_for_cover(now) {
+            next = next.min(now + Duration::from_millis(50));
+        }
         self.next = next;
         el.set_control_flow(if next <= Instant::now() { ControlFlow::Poll } else { ControlFlow::WaitUntil(next) });
         // Paint requests keep arriving while a menu is open or a window is dragged,
@@ -585,6 +598,10 @@ impl App {
 
         let want_lyrics = (s.on && s.lyrics || staged) && m.has_song() && (playing || !s.hide_when_paused || staged);
         let want_light = (s.on || staged) && s.light.on && (playing || s.light.always || staged);
+        // They come in the colours of the cover, and what is there already stays.
+        let waits = m.waits_for_cover(now);
+        let want_lyrics = want_lyrics && !(waits && self.lyrics_in <= 0.0);
+        let want_light = want_light && !(waits && self.light_in <= 0.0);
         let toward = |v: &mut f32, on: bool, secs: f32| {
             let to = if on { 1.0 } else { 0.0 };
             *v = if *v < to { (*v + dt / secs).min(to) } else { (*v - dt / secs).max(to) };
@@ -597,7 +614,7 @@ impl App {
         toward(&mut self.art_in, art, gently(0.9));
         toward(&mut self.cover_in, m.cover.is_some(), gently(if m.cover.is_some() { COVER_COMES } else { COVER_GOES }));
         toward(&mut self.song_in, m.has_song(), gently(0.4));
-        toward(&mut self.paused_in, !playing, gently(0.25));
+        toward(&mut self.paused_in, !playing && m.has_song(), gently(0.25));
 
         // All of the song, since to begin listening takes a moment.
         let hears = s.camera > 0.0 || m.edit.styles().any(|i| STYLES[i].hears());
@@ -610,7 +627,11 @@ impl App {
             self.wall += dt as f64;
         }
 
-        let theme: Theme = m.cover_theme(now);
+        // What goes when the music is over goes in the colours it had.
+        if m.has_song() || staged {
+            self.theme = m.cover_theme(now);
+        }
+        let theme = self.theme;
         let mut look = Look::new(s, theme);
         if staged {
             look = look.on_stage(&s.stage);
@@ -795,7 +816,8 @@ impl App {
             (n, false) => n as f64,
         };
         // Without music only the clock and a slow drift are left on the stage.
-        let calm = staged && !playing && self.paused_in >= 1.0 && fade >= 1.0 && stage_age > 8.0 && time.second > 1.5;
+        let rests = !playing && (self.paused_in >= 1.0 || self.song_in <= 0.0);
+        let calm = staged && rests && fade >= 1.0 && stage_age > 8.0 && time.second > 1.5;
         let limit = if calm && self.stage.as_ref().is_some_and(|s| s.closing.is_none()) { f64::min(limit, 30.0) } else { limit };
         let fps = hz.min(limit);
         // The display sets the pace when it can; otherwise the clock does.

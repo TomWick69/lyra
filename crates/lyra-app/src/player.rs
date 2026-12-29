@@ -215,7 +215,8 @@ pub fn start(
 
 /// A stand-in player for working on Lyra away from Windows: LYRA_PLAYER=1 plays the demo
 /// song as if Spotify did, and LYRA_PLAYER="Adele|Hello|295|60" a real one from its first minute
-/// on. A fifth part names a file with its cover, and with ; between there can be several.
+/// on. A fifth part names a file with its cover, and with ; between there can be several. With
+/// one at the end, the player is closed after the last.
 #[cfg(not(windows))]
 fn pretend(events: Sender<Event>, wake: impl Fn(), commands: std::sync::mpsc::Receiver<Command>) {
     use std::sync::mpsc::RecvTimeoutError;
@@ -273,6 +274,11 @@ fn pretend(events: Sender<Event>, wake: impl Fn(), commands: std::sync::mpsc::Re
                 Err(RecvTimeoutError::Disconnected) => return,
                 _ => 0,
             };
+            if step > 0 && list.ends_with(';') && i + 1 == songs.len() {
+                let _ = events.send(Event::Playing(None));
+                wake();
+                break;
+            }
             if step > 0 && songs.len() > 1 {
                 i = (i + step) % songs.len();
                 p = start(i);

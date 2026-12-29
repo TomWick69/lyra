@@ -195,7 +195,9 @@ Check 'Esc closes the stage' (-not (Covered $i))
 Check 'and the light goes back behind the taskbar' (InFront $bar (Overlay))
 Keys @($ctrl, $alt, 0x4B); Start-Sleep 3
 $open = -not (Passes)
-Keys @($alt, 0x09); Start-Sleep 3             # Alt Tab
+Keys @($alt, 0x09); $timer.Restart()          # Alt Tab, which can take Windows a while
+while (-not (Passes) -and $timer.ElapsedMilliseconds -lt 20000) { Start-Sleep -Milliseconds 50 }
+Start-Sleep 1
 Shot '6-gone-elsewhere' | Out-Null
 Check 'going to another window closes the stage' ($open -and (Passes) -and [W]::GetForegroundWindow() -ne (Overlay))
 
