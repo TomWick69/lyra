@@ -1,8 +1,8 @@
 //! The song as the screens of a phone: a chat, a run of payments, a stack of notifications.
 
 use super::*;
-use crate::canvas::{Glass, RectLook};
-use crate::stage::{figures, Time};
+use crate::canvas::RectLook;
+use crate::stage::figures;
 use glam::Affine2;
 
 pub const WHITE: Rgb = Rgb(1.0, 1.0, 1.0);
@@ -117,7 +117,8 @@ pub fn messages(f: &Frame, c: &mut Canvas) {
     let height = em * 1.3;
     let pad = vec2(em * 0.72, em * 0.42);
     let thread = f.em * 8.0;
-    let floor = f.center.y + f.em * 2.3;
+    // What the clock takes at the top there is a little more of at the bottom.
+    let floor = f.center.y + f.em * 2.3 + f.above * 0.3;
     let begun = song.lines.partition_point(|l| l.start - LEAD <= f.t);
     // Someone is writing: the dots for the next line, and those the newest line is replacing.
     let writing = typing(f, c, begun, floor);
@@ -136,8 +137,10 @@ pub fn messages(f: &Frame, c: &mut Canvas) {
         let half = vec2(w.width * 0.5, w.rows.len() as f32 * height * 0.5) + pad;
         below.push((half.y * 2.0 + em * 0.42, x));
         let depth = below.iter().skip(1).map(|b| room(b.1, 0)).sum::<f32>();
+        // The oldest melts away, at the latest where the screen ends.
         let top = f.center.y - f.em * 3.9;
-        let fade = smooth((y - half.y - top) / (f.em * 1.1)) * (1.0 - smooth((depth - 5.6) / 1.2));
+        let there = smooth((y - half.y - top) / (f.em * 1.1)).min(smooth((y - half.y * 2.0) / (f.em * 0.7)));
+        let fade = there * (1.0 - smooth((depth - 5.6) / 1.2));
         if fade <= 0.0 {
             continue;
         }
@@ -381,9 +384,15 @@ pub fn notifications(f: &Frame, c: &mut Canvas) {
     let em = f.em * 0.42;
     let card = f.em * 7.2;
     let top = f.center.y - f.em * 3.9;
-    c.scope(940_000);
-    let time = f.time.unwrap_or(Time { hour: 9, minute: 41, second: 30.0, ..Default::default() });
-    figures(c, &time, vec2(f.center.x, top + f.em * 0.9), f.em * 1.7, f.theme.lyric, f.glass.as_ref());
+    // On the stage there is a clock already, and they have the room of theirs as well.
+    let top = match f.time {
+        Some(time) => {
+            c.scope(940_000);
+            figures(c, &time, vec2(f.center.x, top + f.em * 0.9), f.em * 1.7, f.theme.lyric);
+            top + f.em * 1.65
+        }
+        None => top + f.em * 0.5,
+    };
     let Some(now) = feed.last(f.t) else { return };
     c.shadow = 0.0;
     struct Alert {
@@ -402,7 +411,7 @@ pub fn notifications(f: &Frame, c: &mut Canvas) {
         // The first three lie flat. Of the rest only a strip shows, beneath the one before.
         let tuck = |depth: f32| smooth((depth - 2.0) / 0.9);
         let half = alerts.last().map_or(half, |a| lerp(half, half.min(a.half), tuck(depth)));
-        let mut y = top + f.em * 1.65;
+        let mut y = top;
         for (n, a) in alerts.iter().enumerate() {
             let (below, depth) = alerts.get(n + 1).map_or((half, depth), |b| (b.half, b.depth));
             let step = lerp(a.half * 2.0 + em * 0.42, (a.half - below) * 2.0 + em * 0.56, tuck(depth));
@@ -428,18 +437,10 @@ pub fn notifications(f: &Frame, c: &mut Canvas) {
         let m = Affine2::from_translation(vec2(side * card * 0.55 * swiped, 0.0)) * about(mid, turn, size);
         c.with(m, |c| {
             c.scope(a.k * 64 + 1);
-            match f.glass {
-                Some(g) => {
-                    let shade = 0.12 + 0.4 * back;
-                    c.pane(mid, half, em * 1.1, em * 0.5, &Glass { frost: 0.8, milk: 0.1, shade, ..g }.alpha(alpha));
-                }
-                None => {
-                    shadow(c, mid, half, em * 1.1, 0.32 * alpha);
-                    let card = f.theme.secondary.mix(Rgb(0.2, 0.2, 0.22), 0.72).mix(Rgb(0.1, 0.1, 0.11), back * 0.6);
-                    c.rect(mid, half, RectLook::fill(card.mix(WHITE, 0.07).a(0.95 * alpha)).to(card.a(0.95 * alpha)).radius(em * 1.1));
-                    c.rect(mid, half, RectLook::fill(WHITE.a(0.1 * alpha)).radius(em * 1.1).border(em * 0.05));
-                }
-            }
+            shadow(c, mid, half, em * 1.1, 0.32 * alpha);
+            let paper = f.theme.secondary.mix(Rgb(0.2, 0.2, 0.22), 0.72).mix(Rgb(0.1, 0.1, 0.11), back * 0.6);
+            c.rect(mid, half, RectLook::fill(paper.mix(WHITE, 0.07).a(0.95 * alpha)).to(paper.a(0.95 * alpha)).radius(em * 1.1));
+            c.rect(mid, half, RectLook::fill(WHITE.a(0.1 * alpha)).radius(em * 1.1).border(em * 0.05));
             // What is on a card that lies under others does not show through between them.
             let ink = alpha * (1.0 - smooth((a.depth - 2.1) / 0.8));
             let art = vec2(mid.x - half.x + em * 1.65, mid.y);

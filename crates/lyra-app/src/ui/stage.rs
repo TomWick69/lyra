@@ -26,9 +26,6 @@ pub fn page(ui: &mut Eui, cx: &mut Cx) {
         ui.label(egui::RichText::new("Clock").font(bold(15.0)).color(TEXT));
         ui.add_space(2.0);
         clocks(ui, cx, g);
-        ui.add_space(4.0);
-        let note = "Styles that need the whole screen use the small one, in the corner.";
-        ui.label(egui::RichText::new(note).font(plain(12.5)).color(DIM));
         ui.add_space(8.0);
         group(ui, "", |ui| {
             row(ui, "Made of", "Glass bends what is behind it, and one figure flows into the next.", 160.0, |ui| {

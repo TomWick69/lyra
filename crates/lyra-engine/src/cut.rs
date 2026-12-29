@@ -4,7 +4,7 @@
 use crate::canvas::{grow, Drawn, Drew, Quad, IMAGE};
 use crate::ease::*;
 use crate::soul::Lean;
-use glam::{vec2, vec3, Affine2, Mat2, Mat3, Vec2};
+use glam::{vec2, vec3, Affine2, Mat2, Mat3, Vec2, Vec4};
 use std::f32::consts::TAU;
 
 /// Moves a finished layer as if it were printed on glass.
@@ -39,27 +39,26 @@ impl Carry {
         if *self == Carry::NONE { p } else { Carry::new(self.m.inverse()).point(p) }
     }
 
-    /// How many pixels beyond the screen things have to be drawn for the camera to find them.
-    pub fn beyond(&self, size: Vec2) -> f32 {
+    /// How many pixels beyond what is `own` to a layer it has to be drawn for the camera to find
+    /// something in all of the screen.
+    pub fn beyond(&self, screen: Vec2, own: Vec2) -> f32 {
         if *self == Carry::NONE {
             return 0.0;
         }
         let back = self.m.inverse();
-        let edges = [Vec2::ZERO, vec2(size.x, 0.0), size, vec2(0.0, size.y)].map(|p| {
+        let edges = [Vec2::ZERO, vec2(screen.x, 0.0), screen, vec2(0.0, screen.y)].map(|p| {
             let v = back * vec3(p.x, p.y, 1.0);
             let p = vec2(v.x, v.y) / v.z.max(0.2);
-            (-p).max(p - size).max_element()
+            (-p).max(p - own).max_element()
         });
-        edges.into_iter().fold(0.0, f32::max).min(size.x)
+        edges.into_iter().fold(0.0, f32::max).min(screen.x)
     }
 
     fn quad(&self, q: &mut Quad) {
         let middle = (vec2(q.p[0][0], q.p[0][1]) + vec2(q.p[2][0], q.p[2][1])) * 0.5;
-        let depth = |p: Vec2| (self.m.x_axis.z * p.x + self.m.y_axis.z * p.y + self.m.z_axis.z).max(0.05);
-        let w = depth(middle);
         if q.p[0][3] != 0.0 || q.p[1][3] != 0.0 {
             // The band it is cut to is on the screen too. Over one quad, any move is as good as flat.
-            let to = self.point(middle);
+            let (to, w) = (self.point(middle), self.depth(middle));
             let side = |axis: glam::Vec3| (vec2(axis.x, axis.y) - to * axis.z) / w;
             let back = Mat2::from_cols(side(self.m.x_axis), side(self.m.y_axis)).inverse().transpose();
             let n = vec2(q.p[0][3], q.p[1][3]);
@@ -69,19 +68,21 @@ impl Carry {
             (q.p[0][3], q.p[1][3]) = (turned.x / long, turned.y / long);
             (q.p[2][3], q.p[3][3]) = ((q.p[2][3] + shift) / long, (q.p[3][3] + shift) / long);
         }
-        for p in &mut q.p {
-            let to = self.point(vec2(p[0], p[1]));
-            let w = depth(vec2(p[0], p[1]));
-            (p[0], p[1], p[2]) = (to.x, to.y, p[2] * w);
+        // All corners at once, as there can be thousands of quads.
+        let (x, y) = (Vec4::from_array(q.p.map(|p| p[0])), Vec4::from_array(q.p.map(|p| p[1])));
+        let row = |of: fn(glam::Vec3) -> f32| x * of(self.m.x_axis) + y * of(self.m.y_axis) + of(self.m.z_axis);
+        let w = row(|v| v.z).max(Vec4::splat(0.05));
+        let (x, y) = ((row(|v| v.x) / w).to_array(), (row(|v| v.y) / w).to_array());
+        for (i, w) in w.to_array().into_iter().enumerate() {
+            q.p[i] = [x[i], y[i], q.p[i][2] * w, q.p[i][3]];
         }
-        q.color[3] *= self.alpha;
-        // Glass is never out of focus, and has other things where the rest has its blur and its
-        // second colour.
+        q.fade(self.alpha);
+        // Glass is never out of focus, and has other things where the rest has its blur.
         if q.is_glass() {
             return;
         }
         if q.blur > 0.0 {
-            q.blur *= (self.m.determinant().abs() / (w * w * w)).sqrt();
+            q.blur *= (self.m.determinant().abs() / self.depth(middle).powi(3)).sqrt();
         }
         if self.blur > 0.0 && q.blur >= 0.0 && q.kind != IMAGE {
             q.blur += self.blur;
@@ -89,9 +90,11 @@ impl Carry {
             let down = vec2(q.p[3][0] - q.p[0][0], q.p[3][1] - q.p[0][1]);
             grow(q, across, down, (across.normalize_or_zero() + down.normalize_or_zero()) * self.blur * 2.0);
         }
-        if q.kind != IMAGE {
-            q.color2[3] *= self.alpha;
-        }
+    }
+
+    /// How far away a place is, next to where it was.
+    fn depth(&self, p: Vec2) -> f32 {
+        (self.m.x_axis.z * p.x + self.m.y_axis.z * p.y + self.m.z_axis.z).max(0.05)
     }
 }
 
@@ -124,18 +127,26 @@ impl Drawn {
         self.drew.iter_mut().for_each(|d| d.at = c.point(d.at));
     }
 
+    /// Lets letters, and whatever else is loose, melt away where `own` would carry them up to
+    /// `top` and beyond, over the last `soft` pixels.
+    pub(crate) fn stay_below(&mut self, own: &Carry, top: f32, soft: f32) {
+        for d in self.drew.iter().filter(|d| d.loose) {
+            let left = smooth((own.point(d.at).y - top) / soft);
+            if left < 1.0 {
+                let first = halo(&self.quads, d);
+                self.quads[first..(d.first + d.n) as usize].iter_mut().for_each(|q| q.fade(left));
+            }
+        }
+    }
+
     /// Moves every letter by itself, and whatever else is loose. The scenery stays in one piece.
     fn scatter(&mut self, rest: &Carry, of: impl Fn(u64, Vec2) -> Carry) {
         let mut done = vec![false; self.quads.len()];
         for d in &mut self.drew {
             let c = if d.loose { of(d.key, d.at) } else { *rest };
             d.at = c.point(d.at);
-            let (mut first, end) = (d.first as usize, (d.first + d.n) as usize);
-            // The dark halo behind a letter was drawn just before it.
-            while d.loose && first > 0 && end > 0 && !done[first - 1] && self.quads[first - 1].blur < 0.0 {
-                first -= 1;
-            }
-            for i in first..end {
+            let first = if d.loose { halo(&self.quads, d) } else { d.first as usize };
+            for i in first..(d.first + d.n) as usize {
                 c.quad(&mut self.quads[i]);
                 done[i] = true;
             }
@@ -182,12 +193,18 @@ impl Drawn {
                 }
                 let many = self.quads.len() - first;
                 if let Some(d) = old.get(owner[i]).filter(|_| many > 0) {
-                    self.drew.push(Drew { key: d.key ^ (SECOND * k as u64), first: first as u32, n: many as u32, at: half.point(d.at), loose: d.loose });
+                    self.drew.push(Drew { key: d.key ^ (SECOND * k as u64), first: first as u32, n: many as u32, at: half.point(d.at), ..*d });
                 }
             }
             i = end;
         }
     }
+}
+
+/// The first quad of something, with the dark halo behind it, which was drawn just before.
+fn halo(quads: &[Quad], d: &Drew) -> usize {
+    let first = d.first as usize;
+    first - quads[..first.min(quads.len())].iter().rev().take_while(|q| q.blur < 0.0).count()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -445,8 +462,8 @@ impl Cut {
     }
 
     /// How far beyond the screen one side of the cut has to be drawn.
-    pub(crate) fn margin(&self, own: &Carry, leaves: bool, x: f64, size: Vec2, at: Vec2) -> f32 {
-        own.then(&self.whole(leaves, x, size, at)).beyond(size)
+    pub(crate) fn margin(&self, own: &Carry, leaves: bool, x: f64, screen: Vec2, at: Vec2, layer: Vec2) -> f32 {
+        own.then(&self.whole(leaves, x, screen, at)).beyond(screen, layer)
     }
 }
 

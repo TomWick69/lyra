@@ -455,15 +455,20 @@ impl App {
             self.parts_warmed = Default::default();
         }
         if needed && !Arc::ptr_eq(&m.edit, &self.parts_warmed) {
-            for shot in m.edit.shots.iter().filter(|s| !STYLES[s.style].face.is_empty()) {
-                let font = self.text.font(STYLES[shot.style].face);
-                self.text.warm_part(&shot.song, font);
+            for shot in &m.edit.shots {
+                styles::warm(shot.style);
+                let face = STYLES[shot.style].face;
+                if !face.is_empty() {
+                    let font = self.text.font(face);
+                    self.text.warm_part(&shot.song, font);
+                }
             }
             self.parts_warmed = m.edit.clone();
         }
         if seen && !std::mem::replace(&mut self.demo_warm, true) {
             let fonts = [m.settings.font.as_str(), "sans"].map(|f| self.text.font(f));
             self.text.warm(&self.demo_song, &fonts);
+            (0..STYLES.len()).for_each(styles::warm);
         }
         self.text.warm_poll();
         m.want_picture();

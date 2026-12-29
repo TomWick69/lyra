@@ -131,7 +131,7 @@ pub enum ClockFace {
 pub struct Stage {
     pub clock: bool,
     pub face: ClockFace,
-    /// The clock, and the card with the song, are made of clear glass that bends what is behind it.
+    /// The clock is made of clear glass that bends what is behind it.
     pub glass: bool,
     /// How thick that glass is, 0 to 1.
     pub thickness: f32,

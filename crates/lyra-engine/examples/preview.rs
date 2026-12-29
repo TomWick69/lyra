@@ -3,7 +3,8 @@
 //! edit changes the style within the song, with home=style, seed=N, moves=0..1, energy=0..1, joy=0..1,
 //! cut=Into|OutOf|Pan|Roll|Turn|Fall|Burst|Slice|Flip|Focus
 //! flags: light, shutter (average 5 frames, as a phone camera would), bg=RRGGBB, title=..., font=...,
-//! camera=0..1, cover=FILE, picture=FILE, dim=0..1 (the cover's colours behind),
+//! camera=0..1, cover=FILE, picture=FILE, dim=0..1 (the cover's colours behind), beat=0..1,
+//! pointer=X:Y (shares of the screen),
 //! stage=classic|stacked|flip|dial|words|small|none, with backdrop=black|art|cover|picture, blur=0..1,
 //! opacity=0..1, dark=0..1, time=H:M:S, 24h, paused=0..1, solid, thick=0..1
 
@@ -89,6 +90,7 @@ fn main() {
             month_first: !flag("24h"),
         }
     };
+    let pointer = opt("pointer").and_then(|p| p.split_once(':')).map(|(x, y)| (x.parse::<f32>().unwrap() * w as f32, y.parse::<f32>().unwrap() * h as f32));
     let mut text = Text::new();
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -149,7 +151,7 @@ fn main() {
             let mut sum = vec![0u32; (w * h * 4) as usize];
             for k in 0..sub {
                 let t = from + (i as f64 + k as f64 / open) / fps;
-                let m = frame::Moment { t, wall: t, size: (w as f32, h as f32), time: Some(clock(t)), ..Default::default() };
+                let m = frame::Moment { t, wall: t, size: (w as f32, h as f32), time: Some(clock(t)), beat: share("beat", 0.0), pointer, ..Default::default() };
                 let mut quads = Vec::new();
                 if let Some(dim) = opt("dim") {
                     let mut c = Canvas::new(&mut text, glam::vec2(w as f32, h as f32));

@@ -8,10 +8,13 @@ mod kinetic;
 mod magnetic;
 mod map;
 mod phone;
+mod record;
+mod rose;
 mod scenes;
+mod sheet;
 mod web;
 
-use crate::canvas::{Canvas, Ink, Pose};
+use crate::canvas::{Canvas, Ink, Pose, RectLook};
 use crate::ease::*;
 use crate::frame::Frame;
 use crate::soul::{Mood, GONE};
@@ -20,7 +23,7 @@ use glam::{vec2, Vec2};
 use lyra_core::icons::Icon;
 use lyra_core::{Genre, Rgb, Song};
 use std::ops::{Add, Mul, Range, Sub};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
 /// What a style leaves to others in the parts where nobody sings.
 #[derive(Clone, Copy, PartialEq)]
@@ -33,15 +36,30 @@ pub enum Quiet {
     Own,
 }
 
-/// How much of the screen a style takes, so the stage knows where to put its clock.
+/// How much of the screen a style takes, so the stage knows where it leaves room for a clock and
+/// for the song's name.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Room {
     /// It keeps to the middle.
     Middle,
     /// It leaves the top free, but reaches into the lower corners.
     Low,
+    /// It leaves the lower corners free, but reaches up to the top.
+    High,
     /// All of it.
     Whole,
+}
+
+impl Room {
+    /// Whether it goes where the clock is, and has to be moved out of its way.
+    pub fn up_to_the_top(self) -> bool {
+        matches!(self, Room::High | Room::Whole)
+    }
+
+    /// Whether the song's name can stay in its corner.
+    pub fn leaves_the_corners(self) -> bool {
+        matches!(self, Room::Middle | Room::High)
+    }
 }
 
 pub struct StyleInfo {
@@ -83,9 +101,9 @@ use Genre as G;
 pub static STYLES: &[StyleInfo] = &[
     StyleInfo { id: "butter", name: "Butter", group: "Kinetic", about: "Short phrases glide in letter by letter, with icons and a passing light.", draw: butter::draw, quiet: Quiet::Plain, shake: 0.0, fidget: 1.0, room: Room::Middle, camera: 1.0, feel: (0.5, 0.62), suits: &[G::Pop, G::RnB, G::Soul, G::Indie, G::KPop, G::Indian], face: "" },
     StyleInfo { id: "ship", name: "Ship", group: "Kinetic", about: "Words land one by one on a wall of type that drifts in 3D.", draw: kinetic::ship, quiet: Quiet::Plain, shake: 1.5, fidget: 0.8, room: Room::Whole, camera: 0.6, feel: (0.66, 0.5), suits: &[G::HipHop, G::Rock, G::Electronic, G::Metal], face: "" },
-    StyleInfo { id: "fisheye", name: "Fisheye", group: "Kinetic", about: "A tight stack of three words, bulging through a lens.", draw: kinetic::fisheye, quiet: Quiet::Plain, shake: 0.5, fidget: 0.8, room: Room::Middle, camera: 0.45, feel: (0.74, 0.62), suits: &[G::HipHop, G::Electronic, G::KPop, G::Punk], face: "" },
+    StyleInfo { id: "fisheye", name: "Fisheye", group: "Kinetic", about: "A tight stack of three words, bulging through a lens.", draw: kinetic::fisheye, quiet: Quiet::Plain, shake: 0.5, fidget: 0.8, room: Room::High, camera: 0.45, feel: (0.74, 0.62), suits: &[G::HipHop, G::Electronic, G::KPop, G::Punk], face: "" },
     StyleInfo { id: "visual", name: "Visual", group: "Kinetic", about: "A centred stack, with an icon for every word that has one.", draw: kinetic::visual, quiet: Quiet::Plain, shake: 0.0, fidget: 1.0, room: Room::Middle, camera: 1.0, feel: (0.56, 0.78), suits: &[G::Pop, G::KPop, G::Anime, G::Latin, G::Funk, G::Indian], face: "" },
-    StyleInfo { id: "fisheye-visual", name: "Fisheye Visual", group: "Kinetic", about: "Fisheye, with icons beside the words.", draw: kinetic::fisheye_visual, quiet: Quiet::Plain, shake: 0.5, fidget: 0.8, room: Room::Middle, camera: 0.35, feel: (0.7, 0.76), suits: &[G::KPop, G::Pop, G::Anime, G::HipHop], face: "" },
+    StyleInfo { id: "fisheye-visual", name: "Fisheye Visual", group: "Kinetic", about: "Fisheye, with icons beside the words.", draw: kinetic::fisheye_visual, quiet: Quiet::Plain, shake: 0.5, fidget: 0.8, room: Room::High, camera: 0.35, feel: (0.7, 0.76), suits: &[G::KPop, G::Pop, G::Anime, G::HipHop], face: "" },
     StyleInfo { id: "wall", name: "Wall", group: "Kinetic", about: "The whole song on one rising wall, each word turning bold letter by letter.", draw: kinetic::wall, quiet: Quiet::Own, shake: 0.6, fidget: 0.8, room: Room::Whole, camera: 0.7, feel: (0.72, 0.44), suits: &[G::HipHop, G::Rock, G::Metal, G::Punk], face: "sans-light" },
     StyleInfo { id: "slot-machine", name: "Slot Machine", group: "Kinetic", about: "Three words at a time, dropped in like reels beside a changing icon.", draw: kinetic::slot_machine, quiet: Quiet::Plain, shake: 0.0, fidget: 0.8, room: Room::Low, camera: 0.8, feel: (0.72, 0.78), suits: &[G::Funk, G::Pop, G::KPop, G::Latin, G::Electronic], face: "" },
     StyleInfo { id: "silk", name: "Silk", group: "Kinetic", about: "Words come into focus where they stand, like a lens finding them.", draw: kinetic::silk, quiet: Quiet::Plain, shake: 0.0, fidget: 0.9, room: Room::Middle, camera: 1.0, feel: (0.26, 0.46), suits: &[G::RnB, G::Soul, G::Folk, G::Ambient, G::Classical, G::Jazz, G::Soundtrack, G::Indian], face: "" },
@@ -94,13 +112,13 @@ pub static STYLES: &[StyleInfo] = &[
     StyleInfo { id: "echo", name: "Echo", group: "Portfolio", about: "Outlined copies repeat every move a moment later, and fan out with each word.", draw: folio::echo, quiet: Quiet::Plain, shake: 0.3, fidget: 0.9, room: Room::Whole, camera: 0.9, feel: (0.66, 0.44), suits: &[G::Electronic, G::RnB, G::Indie, G::HipHop, G::Soundtrack], face: "" },
     StyleInfo { id: "cylinder", name: "Cylinder", group: "Portfolio", about: "Lines wound round a drum that turns to bring each word to the front.", draw: folio::cylinder, quiet: Quiet::Title, shake: 0.6, fidget: 0.0, room: Room::Middle, camera: 0.7, feel: (0.6, 0.56), suits: &[G::Electronic, G::Indie, G::Rock, G::Anime], face: "" },
     StyleInfo { id: "reveal", name: "Reveal", group: "Portfolio", about: "Large lines that rise from behind an edge, laid out like a magazine.", draw: folio::reveal, quiet: Quiet::Plain, shake: 0.0, fidget: 1.0, room: Room::Whole, camera: 0.9, feel: (0.42, 0.54), suits: &[G::RnB, G::Soul, G::Pop, G::Jazz, G::Country, G::World], face: "serif" },
-    StyleInfo { id: "codestyle", name: "Codestyle", group: "Scenes", about: "The lyric typed out as code, under a blinking red cursor.", draw: scenes::codestyle, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Middle, camera: 0.7, feel: (0.54, 0.42), suits: &[G::Electronic, G::HipHop, G::Indie], face: "mono" },
-    StyleInfo { id: "codestyle-visual", name: "Codestyle Visual", group: "Scenes", about: "Codestyle, with icons beside the words.", draw: scenes::codestyle_visual, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Middle, camera: 0.7, feel: (0.56, 0.56), suits: &[G::Electronic, G::KPop, G::Anime], face: "mono" },
+    StyleInfo { id: "codestyle", name: "Codestyle", group: "Scenes", about: "The lyric typed out as code, under a blinking red cursor.", draw: scenes::codestyle, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::High, camera: 0.7, feel: (0.54, 0.42), suits: &[G::Electronic, G::HipHop, G::Indie], face: "mono" },
+    StyleInfo { id: "codestyle-visual", name: "Codestyle Visual", group: "Scenes", about: "Codestyle, with icons beside the words.", draw: scenes::codestyle_visual, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::High, camera: 0.7, feel: (0.56, 0.56), suits: &[G::Electronic, G::KPop, G::Anime], face: "mono" },
     StyleInfo { id: "branches", name: "Branches", group: "Scenes", about: "A line draws itself, and each word lights a node on it.", draw: scenes::branches, quiet: Quiet::Title, shake: 1.2, fidget: 1.0, room: Room::Low, camera: 0.8, feel: (0.36, 0.5), suits: &[G::Folk, G::Country, G::Indie, G::World, G::Ambient], face: "" },
     StyleInfo { id: "web", name: "Web", group: "Scenes", about: "Words strung up across a great web by the spider that runs ahead of them.", draw: web::web, quiet: Quiet::Plain, shake: 1.0, fidget: 0.9, room: Room::Whole, camera: 0.5, feel: (0.56, 0.28), suits: &[G::Metal, G::Rock, G::Punk, G::HipHop, G::Soundtrack], face: "" },
     StyleInfo { id: "constellation", name: "Constellation", group: "Scenes", about: "Each line traced across the sky, star by star.", draw: scenes::constellation, quiet: Quiet::Title, shake: 0.8, fidget: 1.0, room: Room::Whole, camera: 0.8, feel: (0.24, 0.5), suits: &[G::Folk, G::Ambient, G::Soundtrack, G::Indian, G::Classical, G::Indie, G::Soul], face: "" },
-    StyleInfo { id: "record", name: "Record", group: "Magnetic", about: "Words form from the dots of a spinning record, and part around your pointer.", draw: magnetic::record, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Middle, camera: 0.8, feel: (0.5, 0.62), suits: &[G::Soul, G::Funk, G::Jazz, G::RnB, G::Blues, G::Reggae, G::HipHop], face: "" },
-    StyleInfo { id: "rose", name: "Magnetic Rose", group: "Magnetic", about: "A rose of tiny dots whose petals snap into the words.", draw: magnetic::rose, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Whole, camera: 0.8, feel: (0.3, 0.46), suits: &[G::RnB, G::Latin, G::Indian, G::Classical, G::Soul, G::Folk], face: "" },
+    StyleInfo { id: "record", name: "Record", group: "Magnetic", about: "A record in space that plays the words: they fly off its needle, and part around your pointer.", draw: record::record, quiet: Quiet::Own, shake: 0.0, fidget: 0.8, room: Room::High, camera: 0.8, feel: (0.5, 0.62), suits: &[G::Soul, G::Funk, G::Jazz, G::RnB, G::Blues, G::Reggae, G::HipHop], face: "" },
+    StyleInfo { id: "rose", name: "Magnetic Rose", group: "Magnetic", about: "A rose of light that opens and turns, and whose petals fly off to become the words.", draw: rose::rose, quiet: Quiet::Own, shake: 0.0, fidget: 0.8, room: Room::Whole, camera: 0.8, feel: (0.3, 0.46), suits: &[G::RnB, G::Latin, G::Indian, G::Classical, G::Soul, G::Folk], face: "" },
     StyleInfo { id: "messages", name: "Messages", group: "Phone", about: "The song as a message thread, each word lighting as it is sung.", draw: phone::messages, quiet: Quiet::Title, shake: 0.0, fidget: 0.0, room: Room::Whole, camera: 0.6, feel: (0.46, 0.56), suits: &[G::Pop, G::RnB, G::HipHop, G::KPop], face: "" },
     StyleInfo { id: "money", name: "Money", group: "Phone", about: "Every line sent as a payment.", draw: phone::money, quiet: Quiet::Own, shake: 0.0, fidget: 0.0, room: Room::Whole, camera: 0.6, feel: (0.7, 0.56), suits: &[G::HipHop, G::Latin], face: "" },
     StyleInfo { id: "map", name: "Map", group: "Phone", about: "A walk across the city, one corner per word.", draw: map::map, quiet: Quiet::Own, shake: 1.0, fidget: 0.0, room: Room::Whole, camera: 0.4, feel: (0.5, 0.6), suits: &[G::HipHop, G::Country, G::World, G::Reggae, G::Latin], face: "" },
@@ -113,6 +131,18 @@ pub static STYLES: &[StyleInfo] = &[
 
 pub fn index(id: &str) -> usize {
     STYLES.iter().position(|s| s.id == id).unwrap_or(0)
+}
+
+/// Works out what a style is made of before it is needed, on a thread of its own: for some that
+/// takes much longer than a picture may.
+pub fn warm(style: usize) {
+    static ROSE: Once = Once::new();
+    static RECORD: Once = Once::new();
+    match STYLES[style].id {
+        "rose" => ROSE.call_once(|| drop(std::thread::spawn(rose::warm))),
+        "record" => RECORD.call_once(|| drop(std::thread::spawn(record::warm))),
+        _ => {}
+    }
 }
 
 /// Space between words, in ems.
@@ -415,7 +445,13 @@ mod tests {
             let d = Director::still(&mut text, song, &look, &m);
             let mut now: QuickMap<u64, Seen> = QuickMap::default();
             for s in &d.drew {
-                let q = &d.quads[s.first as usize];
+                let all = &d.quads[s.first as usize..(s.first + s.n) as usize];
+                let mut q = all[0];
+                if s.apart {
+                    // Of many small things, what matters is what they look like together.
+                    let mean = |i: usize| all.iter().map(|q| q.color[i]).sum::<f32>() / all.len() as f32;
+                    q.color = [mean(0), mean(1), mean(2), mean(3)];
+                }
                 // Wheels behind a window are meant to spin.
                 if q.p[0][3] != 0.0 || q.p[1][3] != 0.0 {
                     continue;
@@ -508,7 +544,7 @@ mod tests {
         let mut eye = |song: &Song, t: f64| {
             let f = Frame {
                 t, wall: t, size: vec2(1920.0, 1080.0), center: middle, em: 124.0, song, theme: Theme::default(), font,
-                icons: true, beat: 0.0, pointer: None, time: None, floor: 0.0, level: 0.5, glass: None,
+                icons: true, beat: 0.0, pointer: None, time: None, above: 0.0, floor: 0.0, level: 0.5,
             };
             let mut c = Canvas::new(&mut text, f.size);
             c.keen = 1.0;
@@ -637,30 +673,49 @@ mod tests {
         }
     }
 
-    /// The stage puts its clock, and the song's name, where `room` says nobody is.
+    /// The stage puts its clock, whichever was chosen, and the song's name where nobody else is.
     #[test]
-    fn styles_keep_to_their_room() {
+    fn styles_leave_room_for_the_clock_and_the_song() {
+        use lyra_core::settings::ClockFace::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let song = Song::new(&demo::track(), &demo::lyrics());
-        let mut text = Text::new();
-        for (i, s) in STYLES.iter().enumerate().filter(|(_, s)| s.room != Room::Whole) {
-            let settings = Settings { style: s.id.into(), motion_blur: false, ..Default::default() };
+        const SCREEN: Vec2 = vec2(1920.0, 1080.0);
+        const TIMES: usize = 100;
+        let next = AtomicUsize::new(0);
+        let look_at = |text: &mut Text, s: &StyleInfo, face| {
+            let mut settings = Settings { style: s.id.into(), motion_blur: false, ..Default::default() };
+            settings.stage.face = face;
             let look = Look::new(&settings, Theme::default()).on_stage(&settings.stage);
-            assert_eq!(look.style, i);
+            let [lo, hi] = crate::stage::spot(face, SCREEN);
             let (mut high, mut low) = (0, 0);
-            const TIMES: usize = 150;
             for k in 0..TIMES {
-                let t = 3.0 + k as f64 * 0.29;
-                let m = Moment { t, wall: t, size: (1920.0, 1080.0), ..Default::default() };
-                let quads = Director::draw(&mut text, &song, &look, &m, 1.0);
+                let t = 3.0 + k as f64 * 0.435;
+                let m = Moment { t, wall: t, size: SCREEN.into(), ..Default::default() };
+                let quads = Director::draw(text, &song, &look, &m, 1.0);
                 let mut seen = quads.iter().filter(|q| q.color[3] > 0.25 && q.blur >= 0.0).map(|q| {
-                    let [a, _, b, _] = q.ink();
-                    [a.x, a.y, b.x, b.y]
+                    // What runs behind an edge is not seen beyond it.
+                    let [x, y, from, to] = q.p.map(|p| p[3]);
+                    let far = |p: Vec2| vec2(x, y).dot(p);
+                    let p = q.ink().map(|p| if x == 0.0 && y == 0.0 { p } else { p + vec2(x, y) * (far(p).clamp(from, to) - far(p)) });
+                    p.iter().fold((p[0], p[0]), |(a, b), p| (a.min(*p), b.max(*p)))
                 });
-                high += seen.clone().any(|[x0, y0, x1, _]| y0 < 220.0 && x1 > 700.0 && x0 < 1220.0) as usize;
-                low += seen.any(|[x0, _, _, y1]| y1 > 940.0 && x0 < 470.0) as usize;
+                // A hair's breadth is not in anybody's way.
+                let hair = Vec2::splat(6.0);
+                high += seen.clone().any(|(a, b)| (b - hair).cmpgt(lo).all() && (a + hair).cmplt(hi).all()) as usize;
+                low += seen.any(|(a, b)| b.y > 940.0 && a.x < 470.0) as usize;
             }
-            assert!(high < TIMES / 12, "{} is over the clock {high} times", s.id);
-            assert!(s.room == Room::Low || low < TIMES / 12, "{} is over the song {low} times", s.id);
-        }
+            assert!(high < TIMES / 12, "{} is over the clock, {face:?}, {high} times", s.id);
+            assert!(!s.room.leaves_the_corners() || low < TIMES / 12, "{} is over the song {low} times", s.id);
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let mut text = Text::new();
+                    while let Some(s) = STYLES.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        [Classic, Stacked, Flip, Dial, Words, Small].into_iter().for_each(|face| look_at(&mut text, s, face));
+                    }
+                });
+            }
+        });
     }
 }

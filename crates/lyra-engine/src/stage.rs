@@ -4,7 +4,7 @@ use crate::canvas::{Canvas, Glass, Ink, Pose, RectLook};
 use crate::ease::*;
 use crate::frame::{Behind, Scenery};
 use crate::soul::Lean;
-use crate::styles::{Room, STYLES};
+use crate::styles::STYLES;
 use crate::text::{FontId, Shape, Text};
 use crate::Quad;
 use glam::{vec2, Affine2, Vec2};
@@ -108,15 +108,10 @@ pub struct Playing<'a> {
     pub paused: f32,
 }
 
-/// How the stage makes room for the lyrics, which depends on their style. Every part of it goes
-/// from 0 to 1, so that it can be on the way from one style to another.
+/// How much the lyrics leave to the song in its corner, which depends on their style.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
-    /// The clock is a small one in the corner.
-    small: f32,
-    /// There is a clock at all.
-    clock: f32,
-    /// The song stays in its corner, and is not only introduced.
+    /// 1 when the song stays there, and 0 when it is only introduced.
     song: f32,
 }
 
@@ -125,15 +120,12 @@ const CHANGE: f32 = 0.7;
 
 impl Layout {
     pub fn of(style: usize) -> Layout {
-        let style = &STYLES[style];
-        let part = |all: bool| all as u8 as f32;
-        // Notifications come with a clock of their own.
-        Layout { small: part(style.room == Room::Whole), clock: part(style.id != "notifications"), song: part(style.room == Room::Middle) }
+        Layout { song: STYLES[style].room.leaves_the_corners() as u8 as f32 }
     }
 
     /// While one style gives way to another: [`Edit::change`](crate::Edit::change).
     pub fn between((old, new, come): (usize, usize, f32)) -> Layout {
-        Layout::of(old).mix(&Layout::of(new), |a, b| lerp(a, b, come))
+        Layout { song: lerp(Layout::of(old).song, Layout::of(new).song, come) }
     }
 
     /// What there is `dt` seconds later on the way to another one. It keeps up with every change
@@ -141,14 +133,7 @@ impl Layout {
     /// another song, or a style picked by hand.
     pub fn follow(&self, to: &Layout, dt: f32) -> Layout {
         let most = dt / CHANGE;
-        self.mix(to, |a, b| a + (b - a).clamp(-most, most))
-    }
-
-    fn mix(&self, to: &Layout, f: impl Fn(f32, f32) -> f32) -> Layout {
-        // A clock that cannot be seen may as well be where the other one is.
-        let small = if self.clock > 0.0 { self.small } else { to.small };
-        let there = if to.clock > 0.0 { to.small } else { small };
-        Layout { small: f(small, there), clock: f(self.clock, to.clock), song: f(self.song, to.song) }
+        Layout { song: self.song + (to.song - self.song).clamp(-most, most) }
     }
 }
 
@@ -164,7 +149,7 @@ pub struct Scene<'a> {
     pub age: f32,
     /// How much there is of the picture behind, from 0, none, to 1.
     pub art: f32,
-    /// How it makes room for the lyrics.
+    /// What the lyrics leave to the song.
     pub layout: Layout,
     /// How the camera moves the picture behind: [`Director::lean`](crate::Director::lean).
     pub lean: Lean,
@@ -196,36 +181,35 @@ fn ink(theme: &Theme) -> Rgb {
     Rgb::WHITE.mix(theme.lyric, 0.1)
 }
 
-/// The glass everything on the stage is made of.
-pub(crate) fn glass(theme: &Theme, thick: f32, wall: f64) -> Glass {
+/// The glass the clock is made of.
+fn glass(theme: &Theme, thick: f32, wall: f64) -> Glass {
     // The light comes from the upper left, and wanders a little, so that the edges live.
     let lamp = -2.15 + 0.45 * ((wall / 19.0).fract() as f32 * TAU).sin();
     Glass { tint: ink(theme), alpha: 1.0, milk: 0.22, frost: 0.0, thick, lamp, shade: 0.0, shadow: 0.35 }
 }
 
 /// Hours and minutes for a style with a clock of its own, their middle at `at` on the baseline.
-pub(crate) fn figures(c: &mut Canvas, t: &Time, at: Vec2, em: f32, ink: Rgb, glass: Option<&Glass>) {
+pub(crate) fn figures(c: &mut Canvas, t: &Time, at: Vec2, em: f32, ink: Rgb) {
     let font = c.text.font("sans");
     let (was, is) = (t.before().short(), t.short());
-    let (was, is) = (signs(&was), signs(&is));
-    let bold = glass.map_or(0.0, boldness);
-    let row = Row { font, em, close: 1.3 * bold, space: 0.0, align: 0.5, from_end: true };
-    match glass {
-        Some(g) => row.flow(c, &was, &is, t.second, at, bold, g),
-        None => row.turn(c, &was, &is, t.second, at, ink),
+    let row = Row { font, em, close: 0.0, space: 0.0, align: 0.5, from_end: true };
+    row.turn(c, &signs(&was), &signs(&is), t.second, at, ink);
+}
+
+/// Where the clock leaves room for a style: how much of the top of the screen is not for it, in
+/// hundredths of the shorter side, and where its middle goes in the rest, as a share of it.
+/// A style that reaches up to the top has what is beneath the clock, whichever was chosen. The
+/// others keep to the middle, a little lower if the clock is in the way.
+pub fn place(clock: Option<ClockFace>, style: usize) -> (f32, (f32, f32)) {
+    match clock {
+        Some(face) if STYLES[style].room.up_to_the_top() => (MARGIN + extent(face, true).0.y + 2.0, (0.5, 0.5)),
+        None | Some(ClockFace::Small) => (0.0, (0.5, 0.5)),
+        Some(_) => (0.0, (0.5, LOWER)),
     }
 }
 
-/// Where the middle of the lyrics goes on the stage, as a share of the screen.
-pub fn place(clock: Option<ClockFace>, style: usize) -> (f32, f32) {
-    beneath(clock, &Layout::of(style))
-}
-
-/// The same for any layout: beneath a large clock they are a little lower.
-fn beneath(clock: Option<ClockFace>, l: &Layout) -> (f32, f32) {
-    let large = if clock.is_some_and(|face| face != ClockFace::Small) { smooth(1.0 - l.small) * smooth(l.clock) } else { 0.0 };
-    (0.5, 0.5 + 0.08 * large)
-}
+/// Where the middle of the lyrics is beneath a large clock, as a share of the screen.
+const LOWER: f32 = 0.58;
 
 /// Everything that goes behind the lyrics.
 pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
@@ -242,7 +226,7 @@ pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
             _ => Behind::Cover,
         };
         let level = g.opacity * smooth(art) * (1.0 + 0.4 * s.hit);
-        let words = beneath(face, &s.layout);
+        let words = (0.5, if face.is_none_or(|f| f == ClockFace::Small) { 0.5 } else { LOWER });
         Scenery { behind, blur: g.blur, level, darkness: g.darkness, words, wall: s.wall, lean: s.lean }.draw(&mut c);
     } else {
         c.rect(size * 0.5, size, RectLook::fill(BLACK.a(1.0)));
@@ -260,7 +244,9 @@ pub fn behind(text: &mut Text, s: &Scene) -> Vec<Quad> {
     if let Some(face) = face {
         c.alpha = s.alpha * smooth((s.age - 0.1) / 0.6);
         let rise = Affine2::from_translation(vec2(0.0, -1.5 * u * (1.0 - out_quart((s.age - 0.1) / 0.9))));
-        c.with(rise, |c| moving_clock(c, face, &s.layout, &s.time, u, &made));
+        let (_, corner) = extent(face, g.glass);
+        let at = vec2(if corner { MARGIN * u } else { size.x * 0.5 }, MARGIN * u);
+        c.with(rise, |c| clock(c, face, &s.time, at, u, &made));
     }
     if let Some(p) = s.song.as_ref().filter(|_| g.now_playing) {
         c.alpha = s.alpha * smooth((s.age - 0.25) / 0.6);
@@ -305,55 +291,6 @@ pub fn toast(text: &mut Text, size: (f32, f32), words: &str, age: f32, theme: &T
     c.finish().quads
 }
 
-/// The clock where the lyrics leave room for it: in the middle, in the corner as a small one, or
-/// on the way from one to the other.
-fn moving_clock(c: &mut Canvas, face: ClockFace, l: &Layout, t: &Time, u: f32, made: &Made) {
-    let way = if face == ClockFace::Small { 1.0 } else { in_out(l.small) };
-    // Where it stands, its middle, and how high it is.
-    let screen = c.size.x;
-    let spot = |face: ClockFace| {
-        let (room, corner) = extent(face, made.glass.is_some());
-        let x = if corner { MARGIN * u } else { screen * 0.5 };
-        let middle = if corner { x + room.x * 0.5 * u } else { x };
-        (vec2(x, MARGIN * u), vec2(middle, (MARGIN + room.y * 0.5) * u), room.y)
-    };
-    let faces = [face, ClockFace::Small];
-    let ends = faces.map(spot);
-    let middle = ends[0].1.lerp(ends[1].1, way);
-    // To go away it turns like a coin, until only its edge could be seen.
-    let there = -(in_out(l.clock) * PI).cos();
-    let mut turned = |turn: f32, high: f32, own: Vec2, draw: &mut dyn FnMut(&mut Canvas)| {
-        if turn > 0.03 {
-            let size = vec2(turn, 1.0) * high;
-            c.with(Affine2::from_translation(middle) * Affine2::from_scale(size) * Affine2::from_translation(-own), draw);
-        }
-    };
-    match &made.glass {
-        _ if way <= 0.0 || way >= 1.0 => {
-            let k = (way >= 1.0) as usize;
-            turned(there, 1.0, middle, &mut |c| clock(c, faces[k], t, ends[k].0, u, made));
-        }
-        // Two clocks with the same figures: one grows into the other.
-        Some(g) if face == ClockFace::Classic => turned(there, 1.0, middle, &mut |c| {
-            let [from, to] = [0, 1].map(|k| Figures::of(c, faces[k], ends[k].0, u, g));
-            from.toward(&to, way).draw(c, t);
-            let all = c.alpha;
-            for (k, much) in [1.0 - smooth(l.small / 0.4), smooth((l.small - 0.6) / 0.4)].into_iter().enumerate() {
-                c.alpha = all * much;
-                dated(c, faces[k], t, ends[k].0, u, made.ink);
-            }
-            c.alpha = all;
-        }),
-        // The clock turns over on its way, and the other one is on its back.
-        _ => {
-            let turn = (way * PI).cos();
-            let k = (turn < 0.0) as usize;
-            let (at, own, tall) = ends[k];
-            turned(turn.abs() * there, lerp(ends[0].2, ends[1].2, way) / tall, own, &mut |c| clock(c, faces[k], t, at, u, made));
-        }
-    }
-}
-
 /// One clock alone, as large as `size` allows: for choosing between them. `wall` is as in
 /// [`Scene`].
 pub fn sample(text: &mut Text, size: Vec2, face: ClockFace, time: &Time, theme: &Theme, stage: &Stage, wall: f64) -> Vec<Quad> {
@@ -380,6 +317,15 @@ pub fn warm(text: &mut Text) {
         let font = text.font(font);
         text.warm_text(font, letters);
     }
+}
+
+/// Where a clock is on a screen of this size.
+#[cfg(test)]
+pub(crate) fn spot(face: ClockFace, screen: Vec2) -> [Vec2; 2] {
+    let u = screen.min_element() / 100.0;
+    let (size, corner) = extent(face, true);
+    let left = if corner { MARGIN * u } else { (screen.x - size.x * u) * 0.5 };
+    [vec2(left, MARGIN * u), vec2(left, MARGIN * u) + size * u]
 }
 
 /// The size of a clock, and whether it is measured from its left corner or from its middle.
@@ -430,10 +376,7 @@ fn clock(c: &mut Canvas, face: ClockFace, t: &Time, at: Vec2, u: f32, made: &Mad
 /// The same clocks in glass. Their figures are heavier, or there would be little to look through.
 fn glass_clock(c: &mut Canvas, face: ClockFace, t: &Time, at: Vec2, u: f32, made: &Made, g: &Glass) {
     match face {
-        ClockFace::Classic | ClockFace::Small => {
-            Figures::of(c, face, at, u, g).draw(c, t);
-            dated(c, face, t, at, u, made.ink);
-        }
+        ClockFace::Classic | ClockFace::Small => glass_figures(c, face, t, at, u, made.ink, g),
         ClockFace::Stacked => stacked(c, t, at, u, made),
         ClockFace::Flip => flip(c, t, at, u, made),
         ClockFace::Dial => dial(c, t, at, u, made),
@@ -446,49 +389,19 @@ fn glass_clock(c: &mut Canvas, face: ClockFace, t: &Time, at: Vec2, u: f32, made
     }
 }
 
-/// Hours and minutes in glass figures: large in the middle, small in the corner, or on the way
-/// from one to the other.
-struct Figures {
-    row: Row,
-    at: Vec2,
-    bold: f32,
-    glass: Glass,
-}
-
-impl Figures {
-    fn of(c: &mut Canvas, face: ClockFace, at: Vec2, u: f32, g: &Glass) -> Figures {
-        let (font, bold) = (c.text.font("sans"), boldness(g));
-        let row = |em: f32, close: f32, align: f32| Row { font, em: em * u, close: close * bold, space: 0.0, align, from_end: true };
-        if face == ClockFace::Small {
-            // The smaller, the less can be seen of what is behind it.
-            let glass = g.tint(g.tint, g.milk * 1.5);
-            return Figures { row: row(5.4, 0.9, 0.0), at: at + vec2(0.2, 4.0) * u, bold: bold * 0.7, glass };
-        }
-        Figures { row: row(17.6, 1.3, 0.5), at: at + vec2(0.0, 17.0) * u, bold, glass: *g }
-    }
-
-    fn toward(&self, o: &Figures, way: f32) -> Figures {
-        let mix = |a: f32, b: f32| lerp(a, b, way);
-        let (a, b) = (&self.row, &o.row);
-        Figures {
-            row: Row { em: mix(a.em, b.em), close: mix(a.close, b.close), align: mix(a.align, b.align), ..*a },
-            at: self.at.lerp(o.at, way),
-            bold: mix(self.bold, o.bold),
-            glass: self.glass.tint(self.glass.tint, mix(self.glass.milk, o.glass.milk)),
-        }
-    }
-
-    fn draw(&self, c: &mut Canvas, t: &Time) {
-        let (was, is) = (t.before().short(), t.short());
-        self.row.flow(c, &signs(&was), &signs(&is), t.second, self.at, self.bold, &self.glass);
-    }
-}
-
-/// The date that goes with them.
-fn dated(c: &mut Canvas, face: ClockFace, t: &Time, at: Vec2, u: f32, ink: Rgb) {
-    match face {
-        ClockFace::Small => date(c, &t.date(), at + vec2(0.1, 7.0) * u, 1.75 * u, 0.0, ink),
-        _ => date(c, &t.date(), at + vec2(0.0, 1.8) * u, 2.4 * u, 0.5, ink),
+/// Hours and minutes in glass figures, large in the middle or small in the corner, and the date.
+fn glass_figures(c: &mut Canvas, face: ClockFace, t: &Time, at: Vec2, u: f32, ink: Rgb, g: &Glass) {
+    let (font, bold) = (c.text.font("sans"), boldness(g));
+    let (was, is) = (t.before().short(), t.short());
+    let row = |em: f32, close: f32, align: f32| Row { font, em: em * u, close: close * bold, space: 0.0, align, from_end: true };
+    if face == ClockFace::Small {
+        // The smaller, the less can be seen of what is behind it.
+        let glass = g.tint(g.tint, g.milk * 1.5);
+        row(5.4, 0.9, 0.0).flow(c, &signs(&was), &signs(&is), t.second, at + vec2(0.2, 4.0) * u, bold * 0.7, &glass);
+        date(c, &t.date(), at + vec2(0.1, 7.0) * u, 1.75 * u, 0.0, ink);
+    } else {
+        row(17.6, 1.3, 0.5).flow(c, &signs(&was), &signs(&is), t.second, at + vec2(0.0, 17.0) * u, bold, g);
+        date(c, &t.date(), at + vec2(0.0, 1.8) * u, 2.4 * u, 0.5, ink);
     }
 }
 
@@ -781,23 +694,8 @@ fn playing(c: &mut Canvas, p: &Playing, stays: f32, open: f32, u: f32, made: &Ma
     let room = (30.0 * u).min(c.size.x - MARGIN * u - left);
     let bar = if p.progress.is_some() { room.min(25.0 * u) } else { 0.0 };
     let come = out_quart((p.age - 0.12) / 0.7);
-    if let Some(g) = &made.glass {
-        // A card of the same glass, as wide as the names need it. It scatters what is behind it,
-        // so that they can be read over anything.
-        let mut wide = |(title, artist): (&str, &str)| {
-            let [title, artist] = [("sans", title, 2.3 * u), ("sans-medium", artist, 1.75 * u)].map(|(font, words, em)| {
-                let font = c.text.font(font);
-                c.text.line(font, words).width * em
-            });
-            title.max(artist).max(bar).min(room)
-        };
-        let wide = lerp(wide(p.before), wide((p.title, p.artist)), come);
-        let pad = 1.6 * u;
-        let (lo, hi) = (mid - half - Vec2::splat(pad), vec2(left + wide + pad, mid.y + half.y + pad));
-        c.pane((lo + hi) * 0.5, (hi - lo) * 0.5, 3.0 * u, 1.3 * u, &Glass { frost: 0.8, milk: 0.1, ..*g }.alpha(a));
-    }
-    let round = if made.glass.is_some() { 1.6 } else { 1.15 } * u;
-    c.rect(mid + vec2(0.0, 0.9 * u), half, RectLook::fill(BLACK.a(if made.glass.is_some() { 0.3 } else { 0.5 } * a)).radius(1.2 * u).feather(2.2 * u));
+    let round = 1.15 * u;
+    c.rect(mid + vec2(0.0, 0.9 * u), half, RectLook::fill(BLACK.a(0.5 * a)).radius(1.2 * u).feather(2.2 * u));
     c.cover(mid, half, round, a);
     let bare = (1.0 - smooth(p.cover)) * (1.0 - p.paused);
     if bare > 0.0 {
@@ -1073,58 +971,42 @@ mod tests {
         assert!(hint(&mut text, &bare).is_empty() && !hint(&mut text, &scene(&s, at(1, 1, 1.0), 2.0)).is_empty());
     }
 
-    /// The styles that ask the stage for something different: room in the middle, all of it, all
-    /// of it with a clock of their own, and the lower part.
-    fn kinds() -> [Layout; 4] {
-        ["butter", "karaoke", "notifications", "solo"].map(|id| Layout::of(crate::styles::index(id)))
-    }
-
     #[test]
-    fn the_stage_keeps_up_with_every_change_that_was_planned() {
-        let cut = |pace: f32| crate::Cut { pace, ..crate::Cut::new(crate::cut::Move::Focus) };
-        for (from, to, pace) in (0..STYLES.len()).flat_map(|a| (0..STYLES.len()).map(move |b| (a, b))).flat_map(|(a, b)| [0.9, 1.28].map(|p| (a, b, p))) {
-            let cut = cut(pace);
-            let mut now = Layout::of(from);
-            for k in 0..120 {
-                let want = Layout::between((from, to, cut.come(k as f64 / 60.0 - cut.before())));
-                now = now.follow(&want, 1.0 / 60.0);
-                for (a, b) in [(now.small, want.small), (now.clock, want.clock), (now.song, want.song)] {
-                    assert!((a - b).abs() < 1e-4, "{} to {}, picture {k}: {now:?}, not {want:?}", STYLES[from].id, STYLES[to].id);
-                }
-            }
-            assert_eq!((now.clock, now.song), (Layout::of(to).clock, Layout::of(to).song));
-        }
-    }
-
-    #[test]
-    fn the_clock_never_jumps() {
+    fn the_clock_stays_as_it_was_chosen_in_every_style() {
         let mut text = Text::new();
         for (face, glass) in FACES.into_iter().flat_map(|f| [(f, true), (f, false)]) {
             let mut s = Settings::default();
-            s.stage = Stage { face, glass, now_playing: false, backdrop: Backdrop::Black, ..s.stage };
-            let mut now = kinds()[0];
-            let mut last: Option<Vec2> = None;
-            // Another style every now and then, whether the stage has got there or not.
-            for k in 0..900_usize {
-                let turn = k / 23 + k / 61;
-                now = now.follow(&kinds()[[0, 1, 0, 2, 1, 3, 2, 0, 1, 2, 3][turn % 11]], 1.0 / 60.0);
-                let quads = behind(&mut text, &Scene { layout: now, ..scene(&s, at(12, 38, 30.0), 9.0) });
-                assert!(quads.iter().flat_map(|q| q.p).flatten().all(f32::is_finite));
-                // The middle of all that is drawn of it, less the black behind it.
-                let mut ink = (Vec2::ZERO, 0.0);
-                for q in &quads[1..] {
-                    let p = q.p.map(|p| vec2(p[0], p[1]));
-                    let much = (p[1] - p[0]).perp_dot(p[3] - p[0]).abs() * q.color[3];
-                    ink = (ink.0 + p.iter().sum::<Vec2>() * 0.25 * much, ink.1 + much);
+            s.stage = Stage { face, glass, now_playing: false, ..s.stage };
+            let mut draw = |old: usize, new: usize, come: f32| {
+                let layout = Layout::between((old, new, come));
+                bytemuck::cast_slice::<Quad, u8>(&behind(&mut text, &Scene { layout, ..scene(&s, at(12, 38, 30.0), 9.0) })).to_vec()
+            };
+            let chosen = draw(0, 0, 1.0);
+            for style in 1..STYLES.len() {
+                for come in [0.0, 0.4, 1.0] {
+                    assert!(draw(style - 1, style, come) == chosen, "{face:?}, glass {glass}, from {} to {}", STYLES[style - 1].id, STYLES[style].id);
                 }
-                let middle = (ink.1 > 0.0).then(|| ink.0 / ink.1);
-                if let (Some(is), Some(was)) = (middle, last) {
-                    let moved = (is - was).length();
-                    assert!(moved < 70.0, "{face:?}, glass {glass}: {moved} at once, picture {k}, {now:?}");
-                }
-                last = middle;
             }
         }
+    }
+
+    #[test]
+    fn the_song_keeps_up_with_every_change_that_was_planned() {
+        for (from, to) in (0..STYLES.len()).flat_map(|a| (0..STYLES.len()).map(move |b| (a, b))) {
+            for pace in [0.9, 1.28] {
+                let cut = crate::Cut { pace, ..crate::Cut::new(crate::cut::Move::Focus) };
+                let mut now = Layout::of(from);
+                for k in 0..120 {
+                    let want = Layout::between((from, to, cut.come(k as f64 / 60.0 - cut.before())));
+                    now = now.follow(&want, 1.0 / 60.0);
+                    assert!((now.song - want.song).abs() < 1e-4, "{} to {}, picture {k}: {now:?}, not {want:?}", STYLES[from].id, STYLES[to].id);
+                }
+                assert_eq!(now, Layout::of(to));
+            }
+        }
+        // And one that nobody planned is a move, not a jump.
+        let (here, gone) = (Layout { song: 1.0 }, Layout { song: 0.0 });
+        assert!(here.follow(&gone, 1.0 / 60.0).song > 0.97 && here.follow(&gone, 1.0) == gone);
     }
 
     #[test]

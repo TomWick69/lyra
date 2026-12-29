@@ -1,6 +1,6 @@
 //! One frame: which style draws, at what moment, with what look.
 
-use crate::canvas::{Canvas, Drawn, Glass, Quad, RectLook};
+use crate::canvas::{Canvas, Drawn, Quad, RectLook};
 use crate::cut::{Carry, Cut};
 use crate::ease::*;
 use crate::edit::Edit;
@@ -8,7 +8,7 @@ use crate::soul::{handheld, rig, Lean, Mood};
 use crate::stage::{self, Time};
 use crate::styles::{self, Quiet, STYLES};
 use crate::text::{FontId, Text};
-use glam::{vec2, Vec2};
+use glam::{vec2, Mat3, Vec2};
 use lyra_core::settings::{self, ClockFace};
 use lyra_core::{Settings, Song, Theme};
 
@@ -26,8 +26,6 @@ pub struct Look {
     pub position: (f32, f32),
     /// On the stage, where the words make room for a clock, if there is one.
     pub stage: Option<Option<ClockFace>>,
-    /// And there, how thick things made of glass are, if any are.
-    pub glass: Option<f32>,
     pub icons: bool,
     pub motion_blur: bool,
     pub shadow: f32,
@@ -49,7 +47,6 @@ impl Look {
             size: s.size,
             position: s.position,
             stage: None,
-            glass: None,
             icons: s.icons,
             motion_blur: s.motion_blur,
             shadow: s.shadow,
@@ -62,13 +59,13 @@ impl Look {
 
     pub fn on_stage(mut self, s: &settings::Stage) -> Look {
         self.stage = Some(s.clock.then_some(s.face));
-        self.glass = s.glass.then_some(s.thickness);
         self
     }
 
-    /// Where the middle of the words goes in a style, as a share of the screen.
-    fn place(&self, style: usize) -> (f32, f32) {
-        self.stage.map_or(self.position, |clock| stage::place(clock, style))
+    /// How much of the top of the screen a style leaves to the clock, in hundredths of its
+    /// shorter side, and where the middle of its words goes in the rest, as a share of it.
+    fn place(&self, style: usize) -> (f32, (f32, f32)) {
+        self.stage.map_or((0.0, self.position), |clock| stage::place(clock, style))
     }
 }
 
@@ -92,7 +89,9 @@ pub struct Moment {
 pub struct Frame<'a> {
     pub t: f64,
     pub wall: f64,
+    /// Of the screen, or of what is beneath the clock, and how much there is above that.
     pub size: Vec2,
+    pub above: f32,
     pub center: Vec2,
     /// Type size in pixels.
     pub em: f32,
@@ -102,12 +101,11 @@ pub struct Frame<'a> {
     pub icons: bool,
     pub beat: f32,
     pub pointer: Option<Vec2>,
+    /// The time of day, unless there is a clock already.
     pub time: Option<Time>,
     pub floor: f32,
     /// How much is going on in this part of the song, from 0 to 1.
     pub level: f32,
-    /// What things may be made of where there is a picture behind them.
-    pub glass: Option<Glass>,
 }
 
 impl Frame<'_> {
@@ -198,24 +196,27 @@ impl Director {
 
     /// Everything a style and its camera have to know, as it stood `back` seconds ago.
     fn frame<'a>(l: &Layer<'a>, look: &Look, m: &'a Moment, font: FontId, back: f64) -> Frame<'a> {
-        let size = Vec2::from(m.size);
-        let place = look.place(l.style);
+        let screen = Vec2::from(m.size);
+        let (above, place) = look.place(l.style);
+        let above = above * screen.min_element() / 100.0;
+        let size = screen - vec2(0.0, above);
         Frame {
             t: l.t - back,
             wall: m.wall - back,
             size,
+            above,
             center: vec2(size.x, size.y - m.floor) * vec2(place.0, place.1),
-            em: (size.x * 0.066).min(size.y * 0.115) * look.size,
+            // With less room the words are smaller, but not by as much.
+            em: (screen.x * 0.066).min(screen.y * 0.115) * look.size * (size.y / screen.y).sqrt(),
             song: l.song,
             theme: look.theme,
             font,
             icons: look.icons,
             beat: m.beat,
             pointer: m.pointer.map(|p| vec2(p.0, p.1)),
-            time: m.time,
+            time: m.time.filter(|_| look.stage.is_none()),
             floor: m.floor,
             level: l.level,
-            glass: look.glass.map(|thick| stage::glass(&look.theme, thick, m.wall - back)),
         }
     }
 
@@ -239,7 +240,6 @@ impl Director {
     /// Everything as it stood `back` seconds ago.
     fn shoot(mut c: Canvas, l: &Layer, look: &Look, m: &Moment, alpha: f32, back: f64) -> Drawn {
         let info = &STYLES[l.style];
-        let size = c.size;
         c.alpha = alpha;
         c.shadow = look.shadow;
         c.glow = look.glow;
@@ -248,31 +248,38 @@ impl Director {
         c.wall = m.wall - back;
         let font = c.text.font(&look.font);
         let mut frame = Self::frame(l, look, m, font, back);
+        c.size = frame.size;
         let luck = Luck::new(l.song.luck);
         let much = info.camera * look.camera * 2.0;
         let own = if much > 0.0 { rig(&frame, much) } else { Carry::NONE };
         c.keen = much * lerp(0.72, 1.3, l.level);
+        let own = if frame.above > 0.0 { own.then(&Carry::new(Mat3::from_translation(vec2(0.0, frame.above)))) } else { own };
         // The words make way where the pointer is seen, not where it would be without a camera.
         frame.pointer = frame.pointer.map(|p| own.back(p));
         if info.shake * look.shake > 0.0 {
             c.xf = handheld(&frame, info.shake * look.shake * 2.0);
         }
         let [a, b] = l.cuts.map(|cut| cut.map(|(cut, leaves, x)| (cut, leaves, x - back)));
-        c.margin = [a, b].iter().flatten().map(|(cut, leaves, x)| cut.margin(&own, *leaves, *x, size, frame.center)).fold(own.beyond(size), f32::max);
+        // The cuts move all of the screen.
+        let (screen, at) = (Vec2::from(m.size), frame.center + vec2(0.0, frame.above));
+        c.margin = [a, b].iter().flatten().map(|(cut, leaves, x)| cut.margin(&own, *leaves, *x, screen, at, c.size)).fold(own.beyond(screen, c.size), f32::max);
         (info.draw)(&frame, &mut c);
         if info.quiet != Quiet::Own {
             between(&frame, &mut c, info.quiet == Quiet::Plain);
         }
         drop(luck);
-        let at = frame.center;
         let own = c.eye.then(&own);
         let mut drawn = c.finish();
+        if frame.above > 0.0 {
+            // Nothing runs into the clock on its way up, which ends a little above that.
+            drawn.stay_below(&own, frame.above * 0.92, frame.em * 0.5);
+        }
         match (a, b) {
             (None, None) => drawn.carry(&own),
-            (Some((cut, leaves, x)), None) | (None, Some((cut, leaves, x))) => cut.apply(&mut drawn, &own, leaves, x, size, at),
+            (Some((cut, leaves, x)), None) | (None, Some((cut, leaves, x))) => cut.apply(&mut drawn, &own, leaves, x, screen, at),
             (Some((cut, leaves, x)), Some((over, away, y))) => {
-                cut.apply(&mut drawn, &own, leaves, x, size, at);
-                over.apply(&mut drawn, &Carry::NONE, away, y, size, at);
+                cut.apply(&mut drawn, &own, leaves, x, screen, at);
+                over.apply(&mut drawn, &Carry::NONE, away, y, screen, at);
             }
         }
         drawn

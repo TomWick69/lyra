@@ -244,6 +244,8 @@ pub struct Canvas<'a> {
     sway: Option<(f32, usize, f64)>,
     /// Only notes where things are, for motion blur.
     ghost: bool,
+    /// What is drawn is part of something that has been noted as a whole.
+    flocked: bool,
     /// How far beyond the screen things are drawn, for a camera that will find them there.
     pub(crate) margin: f32,
     /// How readily the camera follows what the style tells it to look at, and where it goes.
@@ -273,6 +275,7 @@ impl<'a> Canvas<'a> {
             wall: 0.0,
             sway: None,
             ghost: false,
+            flocked: false,
             margin: 0.0,
             keen: 0.0,
             eye: Carry::NONE,
@@ -285,6 +288,10 @@ impl<'a> Canvas<'a> {
         c.quads = Vec::new();
         c.ghost = true;
         c
+    }
+
+    pub fn is_ghost(&self) -> bool {
+        self.ghost
     }
 
     /// Turns the camera towards `at`, `pull` of the way to where it would stand in `middle`, and
@@ -428,9 +435,9 @@ impl<'a> Canvas<'a> {
     /// Remembers a shape for motion blur: its name, a point that moves with it, and its quads.
     fn note(&mut self, key: u64, first: usize, middle: Vec2, loose: bool) {
         let n = self.quads.len() - first;
-        if n > 0 || self.ghost {
+        if (n > 0 || self.ghost) && !self.flocked {
             let p = self.project(middle);
-            self.drew.push(Drew { key, first: first as u32, n: n as u32, at: vec2(p[0], p[1]), loose });
+            self.drew.push(Drew { key, first: first as u32, n: n as u32, at: vec2(p[0], p[1]), loose, apart: false });
         }
     }
 
@@ -820,6 +827,59 @@ impl<'a> Canvas<'a> {
         self.push(self.corners(lo, vec2(hi.x - lo.x, 0.0), vec2(0.0, hi.y - lo.y)), q);
     }
 
+    /// Draws `f` as one thing made of many small parts: it smears, and takes part in a cut, as a
+    /// whole. `middle` is a point that moves with it.
+    pub fn flock(&mut self, id: usize, middle: Vec2, f: impl FnOnce(&mut Self)) {
+        self.scope(id);
+        let (key, first) = (self.name(), self.quads.len());
+        if !self.ghost {
+            // Nothing in it has a name of its own.
+            self.flocked = true;
+            f(self);
+            self.flocked = false;
+        }
+        let n = self.quads.len() - first;
+        if n > 0 || self.ghost {
+            let p = self.project(middle);
+            self.drew.push(Drew { key, first: first as u32, n: n as u32, at: vec2(p[0], p[1]), loose: true, apart: true });
+        }
+    }
+
+    /// A round grain. There may be thousands of them, so nobody asks where each was a moment ago.
+    #[inline]
+    pub fn speck(&mut self, at: Vec2, r: f32, color: [f32; 4]) {
+        self.grain(at, Vec2::splat(r), Vec2::X, color);
+    }
+
+    /// A grain that is `half` as long and as wide, and lies along `way`, which is one long.
+    #[inline]
+    pub fn grain(&mut self, at: Vec2, half: Vec2, way: Vec2, color: [f32; 4]) {
+        let color = [color[0], color[1], color[2], color[3] * self.alpha];
+        if self.ghost || color[3] < 0.01 {
+            return;
+        }
+        let at = self.xf.transform_point2(at);
+        let far = half.x + 2.0 + self.margin;
+        if at.x < -far || at.y < -far || at.x > self.size.x + far || at.y > self.size.y + far {
+            return;
+        }
+        let out = half + Vec2::ONE;
+        let (u, v) = (way * out.x, vec2(-way.y, way.x) * out.y);
+        let (a, b) = (u + v, u - v);
+        let [n0, n1, n2, n3] = self.band;
+        self.quads.push(Quad {
+            p: [[at.x - a.x, at.y - a.y, 1.0, n0], [at.x + b.x, at.y + b.y, 1.0, n1], [at.x + a.x, at.y + a.y, 1.0, n2], [at.x - b.x, at.y - b.y, 1.0, n3]],
+            uv: [-out.x, -out.y, out.x, out.y],
+            color,
+            color2: color,
+            a: [half.x, half.y, half.y, 0.0],
+            b: [0.0; 4],
+            motion: [0.0; 2],
+            blur: 0.0,
+            kind: RECT,
+        });
+    }
+
     /// How much has been drawn so far, for [`beneath`](Self::beneath).
     pub fn mark(&self) -> usize {
         self.quads.len()
@@ -852,6 +912,8 @@ pub(crate) struct Drew {
     /// It can go its own way: a letter, an icon, or a box that is no larger than a few words
     /// and not part of the ground.
     pub loose: bool,
+    /// Its parts do not touch.
+    pub apart: bool,
 }
 
 pub struct Drawn {
@@ -891,6 +953,15 @@ impl Drawn {
                 let down = vec2(q.p[3][0] - q.p[0][0], q.p[3][1] - q.p[0][1]);
                 (across, down)
             };
+            if d.apart {
+                for q in quads {
+                    let (across, down) = sides(q);
+                    let m = m * (((across.length() + down.length()) * 0.75).min(len) / len);
+                    q.motion = m.to_array();
+                    grow(q, across, down, m * 0.5);
+                }
+                continue;
+            }
             // Longer than the shape itself is a cut, not a move. A letter counts with its rim.
             let around = |q: &Quad| {
                 let (a, d) = sides(q);
@@ -937,6 +1008,15 @@ impl Quad {
     pub(crate) fn is_glass(&self) -> bool {
         self.kind == PANE || self.kind == GLASS
     }
+
+    /// Leaves only `alpha` of it. Glass and pictures have something else where the rest has a
+    /// second colour.
+    pub(crate) fn fade(&mut self, alpha: f32) {
+        self.color[3] *= alpha;
+        if !self.is_glass() && self.kind != IMAGE {
+            self.color2[3] *= alpha;
+        }
+    }
 }
 
 /// Makes a quad big enough to hold its own smear.
@@ -955,18 +1035,30 @@ pub(crate) fn grow(q: &mut Quad, across: Vec2, down: Vec2, m: Vec2) {
 
 #[cfg(test)]
 impl Quad {
-    /// The corners of what can be seen: of a letter, or a piece of one, without the empty rim,
-    /// and of glass without its shadow.
+    /// The corners of what can be seen: of a letter, or a piece of one, without the empty rim, of
+    /// a box without its soft edge, and of glass without its shadow.
     pub(crate) fn ink(&self) -> [Vec2; 4] {
         let p = self.p.map(|p| vec2(p[0], p[1]));
         let ([x0, y0, x1, y1], b, a) = (self.uv, self.b, self.a);
         let (b, rim) = match self.kind {
             GLYPH => (b, SPREAD),
             GLASS => (b, SPREAD - a[0]),
-            PANE => ([-a[0], -a[1], a[0], a[1]], 0.0),
+            RECT | PANE => ([-a[0], -a[1], a[0], a[1]], 0.0),
             _ => return p,
         };
-        let at = |x: f32, y: f32| p[0] + (p[1] - p[0]) * ((x - x0) / (x1 - x0)) + (p[3] - p[0]) * ((y - y0) / (y1 - y0));
+        let at = |x: f32, y: f32| {
+            let (s, t) = ((x - x0) / (x1 - x0), (y - y0) / (y1 - y0));
+            // As it is drawn: what is further away is closer together.
+            let v = self.p.map(|p| vec3(p[0], p[1], 1.0) * p[2]);
+            let v = v[0].lerp(v[1], s).lerp(v[3].lerp(v[2], s), t);
+            vec2(v.x, v.y) / v.z
+        };
+        if self.kind == RECT && a[2] >= 0.99 * a[0].max(a[1]) {
+            // Nothing of a disc is in its corners.
+            let round = (0..24).map(|k| Vec2::from_angle(k as f32 / 24.0 * std::f32::consts::TAU) * a[0]);
+            let (lo, hi) = round.map(|p| at(p.x, p.y)).fold((Vec2::MAX, Vec2::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+            return [lo, vec2(hi.x, lo.y), hi, vec2(lo.x, hi.y)];
+        }
         let (l, r) = ((b[0] + rim).clamp(x0, x1), (b[2] - rim).clamp(x0, x1));
         let (t, b) = ((b[1] + rim).clamp(y0, y1), (b[3] - rim).clamp(y0, y1));
         [at(l, t), at(r, t), at(r, b), at(l, b)]
