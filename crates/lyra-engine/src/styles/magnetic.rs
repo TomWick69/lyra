@@ -75,7 +75,7 @@ struct Spelled<'a> {
     at: f64,
     /// Seconds from the first letter to the last.
     spread: f32,
-    /// When the phrase starts to go, and the phrase it is in.
+    /// When it starts to go, and the phrase it is in.
     leave: f64,
     phrase: usize,
     /// How the whole phrase is turned at the moment.
@@ -235,7 +235,7 @@ impl Flight<'_> {
             c.label(f.font, &song.artist, middle + vec2(0.0, em * 1.05), f.em * 0.4, 0.5, Ink::new(f.theme.lyric).alpha(0.8 * shown));
         }
         let next = song.phrases.partition_point(|p| p.start - EARLY <= f.t);
-        for id in song.phrases.partition_point(|p| p.leave + 0.9 < f.t)..next {
+        for id in song.phrases.partition_point(|p| p.leave + 1.0 < f.t)..next {
             let p = &song.phrases[id];
             let mut em = em;
             for r in &p.rows {
@@ -249,6 +249,14 @@ impl Flight<'_> {
             let half = p.rows.iter().map(|r| row(f, c.text, r.clone(), em, false).1).fold(0.0, f32::max) * 0.5;
             let body = mood.body(middle, half, f.since(p.start), f.since(p.leave - 0.05));
             let pose = body * Affine2::from_translation(middle) * lean(gone.skew) * Affine2::from_translation(-middle);
+            // The first word goes first and makes room for the next phrase, while the last one,
+            // which was only just sung, stays a moment longer.
+            let (first, last) = (p.rows.first().map_or(0, |r| r.start), p.rows.last().map_or(0, |r| r.end));
+            let sweep = ((p.leave - p.start) / 1.2).clamp(0.0, 1.0);
+            let leave = |word: usize| match last - first {
+                0 | 1 => p.leave,
+                n => p.leave + sweep * lerp(-0.15, 0.08, (word - first) as f32 / (n - 1) as f32) as f64,
+            };
             for (n, rng) in p.rows.iter().enumerate() {
                 let y = middle.y + (n as f32 - (p.rows.len() as f32 - 1.0) * 0.5) * height;
                 let (words, full) = row(f, c.text, rng.clone(), em, false);
@@ -256,7 +264,7 @@ impl Flight<'_> {
                     let sw = &song.words[w.word];
                     let origin = vec2(middle.x - full * 0.5 + w.text_x, y + w.shaped.cap * 0.5 * em);
                     let spread = ((sw.end - sw.start) as f32 * 0.5).clamp(0.05, 0.24);
-                    self.word(f, c, &Spelled { id: 1_000_000 + w.word, text: &sw.text, origin, em, at: sw.start, spread, leave: p.leave, phrase: id, pose });
+                    self.word(f, c, &Spelled { id: 1_000_000 + w.word, text: &sw.text, origin, em, at: sw.start, spread, leave: leave(w.word), phrase: id, pose });
                 }
             }
         }

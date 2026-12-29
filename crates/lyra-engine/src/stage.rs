@@ -547,7 +547,7 @@ impl Row {
 
 /// How much higher than usual a sign stands: between digits a colon is higher than in a sentence.
 fn raised(s: &str, cap: f32) -> f32 {
-    if s == ":" { cap * 0.5 - 0.27 } else { 0.0 }
+    if s == ":" { cap * 0.5 - 0.247 } else { 0.0 }
 }
 
 /// Hours over minutes, like the corner of a poster.
