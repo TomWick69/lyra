@@ -72,3 +72,22 @@ jobs:
       - shell: powershell
         timeout-minutes: 6
         run: tools/check/windows.ps1 -Bin bin -Out shots
+  # Whether the words come every time, or only most times.
+  starts:
+    needs: cross
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
+      - uses: actions/download-artifact@v4
+        with:
+          name: Lyra-from-Linux
+          path: bin
+      - shell: powershell
+        timeout-minutes: 8
+        run: tools/check/starts.ps1 -Bin bin -Times 40
