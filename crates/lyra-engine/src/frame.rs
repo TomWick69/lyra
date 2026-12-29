@@ -249,7 +249,9 @@ impl Director {
         let font = c.text.font(&look.font);
         let mut frame = Self::frame(l, look, m, font, back);
         let luck = Luck::new(l.song.luck);
-        let own = if info.camera * look.camera > 0.0 { rig(&frame, info.camera * look.camera * 2.0) } else { Carry::NONE };
+        let much = info.camera * look.camera * 2.0;
+        let own = if much > 0.0 { rig(&frame, much) } else { Carry::NONE };
+        c.keen = much * lerp(0.72, 1.3, l.level);
         // The words make way where the pointer is seen, not where it would be without a camera.
         frame.pointer = frame.pointer.map(|p| own.back(p));
         if info.shake * look.shake > 0.0 {
@@ -263,6 +265,7 @@ impl Director {
         }
         drop(luck);
         let at = frame.center;
+        let own = c.eye.then(&own);
         let mut drawn = c.finish();
         match (a, b) {
             (None, None) => drawn.carry(&own),

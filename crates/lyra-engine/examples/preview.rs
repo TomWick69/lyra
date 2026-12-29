@@ -198,6 +198,8 @@ fn main() {
                 most = most.max(quads.len());
                 gpu.upload(&mut text);
                 gpu.prepare(&mut slot, (w as f32, h as f32), &quads);
+                gpu.pipeline(format);
+                gpu.wait();
                 gpu.render(&view, format, &slot, clear);
                 for (s, v) in sum.iter_mut().zip(read(&gpu, &target, w, h)) {
                     *s += v as u32;

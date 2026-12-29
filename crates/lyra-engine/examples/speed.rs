@@ -145,6 +145,8 @@ impl Screen {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("a graphics device");
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
         let mut gpu = Gpu::new(device, queue);
+        gpu.pipeline(wgpu::TextureFormat::Rgba8Unorm);
+        gpu.wait();
         gpu.set_cover(&demo::cover(gpu::COVER as usize), gpu::COVER);
         let view = gpu
             .device

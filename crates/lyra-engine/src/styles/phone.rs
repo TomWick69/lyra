@@ -123,6 +123,7 @@ pub fn messages(f: &Frame, c: &mut Canvas) {
     let writing = typing(f, c, begun, floor);
     let written = begun.checked_sub(1).map_or(0.0, |l| typing(f, c, l, floor));
     let mut below: Vec<(f32, f32)> = Vec::with_capacity(8);
+    let mut spots = Vec::new();
     for l in (begun.saturating_sub(8)..begun).rev() {
         let line = &song.lines[l];
         let x = f.since(line.start - LEAD);
@@ -144,6 +145,7 @@ pub fn messages(f: &Frame, c: &mut Canvas) {
         let side = if mine { 1.0 } else { -1.0 };
         let edge = f.center.x + side * thread * 0.5;
         let mid = vec2(edge - side * half.x, y - half.y);
+        spots.extend(line.words.clone().map(|i| (i, mid - vec2(0.0, f.em * 0.8))));
         // It swells out of its corner, rocks a little, and tilts again as it is carried off.
         let grow = out_back(x / lerp(0.3, 0.38, own(0)), lerp(1.0, 1.9, own(1))).max(0.0);
         let rock = side * 0.16 * (1.0 - grow) + (own(2) - 0.5) * 0.09 * (-x * 7.0).exp() * (x * 17.0).sin();
@@ -184,6 +186,7 @@ pub fn messages(f: &Frame, c: &mut Canvas) {
             }
         });
     }
+    follow(f, c, 0.2, 0.1, 0.28, &spots);
 }
 
 /// The three dots for `line`. Returns how far they are open.

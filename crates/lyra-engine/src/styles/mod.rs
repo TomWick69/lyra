@@ -229,6 +229,42 @@ where
     here
 }
 
+/// Lets the camera go along with the voice, for styles with more words than one looks at at once.
+/// `spots` are where the words around the one that is sung stand on the screen. It sets off
+/// `lead` seconds before a word is sung, and goes back to the middle when nobody sings.
+pub fn follow(f: &Frame, c: &mut Canvas, lead: f64, close: f32, pull: f32, spots: &[(usize, Vec2)]) {
+    let words = &f.song.words;
+    if c.keen <= 0.0 || words.is_empty() {
+        return;
+    }
+    let begins = |i: usize| words[i].start - lead;
+    // The first one after a silence, in which the camera has gone back.
+    let alone = |i: usize| i == 0 || begins(i) - words[i - 1].end > 2.6;
+    let opens = |i: usize| f.song.lines.binary_search_by_key(&i, |l| l.words.start).is_ok();
+    let done = |i: usize| smooth(f.since(begins(i)) / if opens(i) { 0.9 } else { 0.6 });
+    // Where it looks, and how much of it.
+    let rest = f.center.extend(0.0);
+    let spot = |i: usize| spots.iter().find(|s| s.0 == i).map_or(rest, |s| s.1.extend(1.0));
+    let Some(last) = words.partition_point(|w| w.start - lead <= f.t).checked_sub(1) else { return };
+    let mut first = last;
+    while done(first) < 1.0 && !alone(first) {
+        first -= 1;
+    }
+    let from = if done(first) < 1.0 { rest } else { spot(first) };
+    let here = (first..=last).fold(from, |here, i| here.lerp(spot(i), done(i)));
+    let leaves = 1.0 - smooth((f.since(words[last].end) - 1.4) / 1.2);
+    let back = words.get(last + 1).filter(|_| !alone(last + 1)).map_or(0.0, |w| smooth(f.since(w.start - 1.0) / 0.7));
+    // Not the larger of the two, or it would turn round from one picture to the next.
+    let much = here.z * (1.0 - (1.0 - leaves) * (1.0 - back));
+    c.look(f.center, here.truncate(), close * much, pull * much);
+}
+
+/// Whether [`follow`] may ask where word `i` is: it is about to be sung, or the one after it
+/// has not been for long.
+pub fn close_by(f: &Frame, i: usize) -> bool {
+    f.since(f.song.words[i].start) > -1.0 && f.song.words.get(i + 1).is_none_or(|w| f.since(w.start) < 2.0)
+}
+
 /// How visible word `i` is in a style that keeps the last few words on screen, and maybe the
 /// next. In a long silence they doze off after `stay` seconds, and those already sung do not
 /// come back. Words move in `lead` seconds early.
@@ -459,6 +495,56 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// The camera goes where the voice is, and back to the middle when nobody sings.
+    #[test]
+    fn the_camera_follows_the_voice() {
+        // The words of six on a row below the middle.
+        let at = |i: usize| vec2(260.0 + 280.0 * (i % 6) as f32, 700.0);
+        let middle = vec2(960.0, 540.0);
+        let mut text = Text::new();
+        let font = text.font("sans");
+        let mut eye = |song: &Song, t: f64| {
+            let f = Frame {
+                t, wall: t, size: vec2(1920.0, 1080.0), center: middle, em: 124.0, song, theme: Theme::default(), font,
+                icons: true, beat: 0.0, pointer: None, time: None, floor: 0.0, level: 0.5, glass: None,
+            };
+            let mut c = Canvas::new(&mut text, f.size);
+            c.keen = 1.0;
+            let spots: Vec<(usize, Vec2)> = (0..song.words.len()).map(|i| (i, at(i))).collect();
+            follow(&f, &mut c, 0.2, 0.2, 0.4, &spots);
+            c.eye
+        };
+        // One without a pause, and one that has them just as long as the camera takes to go back.
+        let mut t = 1.0;
+        let words = [0.3, 0.4, 1.7, 2.0, 2.2, 2.4, 2.6, 2.7, 2.8, 3.0, 4.0, 0.3].map(|pause| {
+            t += pause + 0.3;
+            lyra_core::Word { start: t - 0.3, end: t, text: "word".into(), space_after: true }
+        });
+        let line = lyra_core::Line { start: 1.3, end: t, words: words.into(), ..Default::default() };
+        let halting = lyra_core::Lyrics { lines: vec![line], sync: lyra_core::Sync::Word, source: String::new() };
+        let song = Song::new(&demo::track(), &demo::lyrics());
+        for song in [&song, &Song::new(&Default::default(), &halting)] {
+            let [mut older, mut before] = [middle; 2];
+            for k in 0..(song.words.last().unwrap().end * 100.0) as usize + 400 {
+                let now = eye(song, k as f64 * 0.01).point(middle);
+                let jolt = (now - before * 2.0 + older).length();
+                assert!(jolt < 2.0, "{jolt} at {:.2}", k as f64 * 0.01);
+                (older, before) = (before, now);
+            }
+            assert!(before.distance(middle) < 0.5, "back after the last word: {before}");
+        }
+        let mut held = 0;
+        for (i, w) in song.words.iter().enumerate() {
+            let t = w.start + 0.75;
+            if song.words.get(i + 1).is_some_and(|n| n.start > t) && w.end + 1.0 > t {
+                let seen = eye(&song, t).point(at(i));
+                assert!((seen - middle).length() < (at(i) - middle).length() * 0.7, "{i}: from {} to {seen}", at(i));
+                held += 1;
+            }
+        }
+        assert!(held > 5, "{held}");
     }
 
     /// Only a hint, only where it should be, and only once words have been there a while.

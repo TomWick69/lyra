@@ -1,5 +1,6 @@
 //! What styles draw on: letters, boxes, lines and pictures, each a quad for the GPU.
 
+use crate::cut::{about, Carry};
 use crate::ease::{lerp, smooth};
 use crate::soul::tremble;
 use crate::text::{Entry, FontId, Shape, Shaped, Text, EM, SPREAD};
@@ -245,6 +246,9 @@ pub struct Canvas<'a> {
     ghost: bool,
     /// How far beyond the screen things are drawn, for a camera that will find them there.
     pub(crate) margin: f32,
+    /// How readily the camera follows what the style tells it to look at, and where it goes.
+    pub(crate) keen: f32,
+    pub(crate) eye: Carry,
 }
 
 impl<'a> Canvas<'a> {
@@ -270,6 +274,8 @@ impl<'a> Canvas<'a> {
             sway: None,
             ghost: false,
             margin: 0.0,
+            keen: 0.0,
+            eye: Carry::NONE,
         }
     }
 
@@ -279,6 +285,19 @@ impl<'a> Canvas<'a> {
         c.quads = Vec::new();
         c.ghost = true;
         c
+    }
+
+    /// Turns the camera towards `at`, `pull` of the way to where it would stand in `middle`, and
+    /// brings it closer by `close`, as a logarithm.
+    pub fn look(&mut self, middle: Vec2, at: Vec2, close: f32, pull: f32) {
+        let much = self.keen;
+        self.eye = Carry::new(about(at, Vec2::splat((close * much).exp()), 0.0, (middle - at) * (pull * much).min(0.8)));
+    }
+
+    /// Where to draw something far behind what the camera follows, so that it only moves by
+    /// `part` of what the rest does.
+    pub fn afar(&self, p: Vec2, part: f32) -> Vec2 {
+        self.eye.back(p.lerp(self.eye.point(p), part))
     }
 
     /// Names what is drawn next, so motion blur can find the same thing a moment ago.
@@ -906,6 +925,13 @@ impl Drawn {
             }
         }
         self.quads
+    }
+}
+
+impl Quad {
+    /// Glass is seen through, and has a program of its own on the graphics chip.
+    pub(crate) fn is_glass(&self) -> bool {
+        self.kind == PANE || self.kind == GLASS
     }
 }
 

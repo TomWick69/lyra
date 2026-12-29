@@ -116,7 +116,9 @@ Start-Sleep 4
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $app = Start-Process $lyra -ArgumentList '--tray' -PassThru
 while ($timer.ElapsedMilliseconds -lt 5000 -and -not [W]::IsWindowVisible((Overlay))) { Start-Sleep -Milliseconds 20 }
-"from start to lyrics: $($timer.ElapsedMilliseconds) ms"
+$took = $timer.ElapsedMilliseconds
+"from start to lyrics: $took ms"
+Check 'they are there at once' ($took -lt 2500)
 Start-Sleep 5
 Check 'Lyra stays running' (-not $app.HasExited)
 
@@ -247,7 +249,27 @@ Agree 'the next song has its own colours' (Shot '9-next-song') 355
 "the style is $((Settings).style)"
 Check 'and the next style in the list' ((Settings).style -eq 'karaoke')
 Stop-Process -Id $a.Id -Force; Start-Sleep 1
-Change { param($s) $s.chain.change = 'Never' }
+
+# Another style with every part of a song. One of the two keeps to the middle, and the other
+# goes all over the screen.
+Stop-Process -Id $music.Id -Force; Start-Sleep 1
+Change { param($s) $s.style = 'karaoke'; $s.chain.change = 'Never'; $s.chain.styles = @('karaoke', 'wall'); $s.within.pick = 'Listed'; $s.light.on = $false }
+function Outside($i) { (Coloured $i ($w*0.15) ($h*0.08) ($w*0.85) ($h*0.25)) + (Coloured $i ($w*0.15) ($h*0.75) ($w*0.85) ($h*0.92)) }
+$music = Play 'Paper Boats' 47 5
+$timer.Restart()
+$a = Start-Process $lyra -ArgumentList '--tray' -PassThru
+function Until($ms) { Start-Sleep -Milliseconds ([Math]::Max($ms - $timer.ElapsedMilliseconds, 1)) }
+Until 5000; $verse = Outside (Shot '9-verse')
+# The cut itself, for someone to see.
+Until 7000; 1..12 | ForEach-Object { Shot "9-cut-$_" | Out-Null }
+Until 12500; $chorus = (1..4 | ForEach-Object { Start-Sleep -Milliseconds 300; Outside (Shot '9-chorus') } | Measure-Object -Maximum).Maximum
+Until 23000; $next = Outside (Shot '9-next-verse')
+"coloured points outside the middle: verse $verse, chorus $chorus, next verse $next"
+Check 'the chorus has another style' ($verse -lt 40 -and $chorus -gt 200)
+Check 'and the next verse has the first one again' ($next -lt 40)
+Check 'while the style that is set stays' ((Settings).style -eq 'karaoke')
+Stop-Process -Id $a.Id -Force; Start-Sleep 1
+Change { param($s) $s.within.on = $false; $s.light.on = $true }
 
 # A line in each of many scripts, in the typefaces that come with Windows. Whether they
 # are written right is for someone to see.

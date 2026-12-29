@@ -49,6 +49,7 @@ pub fn ship(f: &Frame, c: &mut Canvas) {
     let mut y = f.center.y + f.em * 2.1;
     let mut hush = 1.0;
     let mut until = f.t;
+    let mut spots = Vec::new();
     c.in_space(f.center, turn, f.em * (1.4 + 0.5 * f.wave(0.17, 0.0)) + knock * f.em * 0.7, |c| {
         let mut age = 0;
         while let Some(r) = rows.next() {
@@ -72,6 +73,10 @@ pub fn ship(f: &Frame, c: &mut Canvas) {
             let left = f.center.x - full * 0.5;
             for p in &words {
                 let sw = &song.words[p.word];
+                if close_by(f, p.word) {
+                    let [x, y, ..] = c.project(vec2(left + p.x + p.width * 0.5, y - em * 0.6));
+                    spots.push((p.word, vec2(x, y)));
+                }
                 let own = |k: usize| hash(p.word, 820 + k);
                 let x = f.since(sw.start - 0.13);
                 if x <= 0.0 {
@@ -106,6 +111,7 @@ pub fn ship(f: &Frame, c: &mut Canvas) {
             age += 1;
         }
     });
+    follow(f, c, 0.2, 0.3, 0.5, &spots);
 }
 
 pub fn fisheye(f: &Frame, c: &mut Canvas) {
@@ -282,6 +288,7 @@ pub fn wall(f: &Frame, c: &mut Canvas) {
     }
     let left = f.center.x - width * 0.5;
     let reach = f.size.y * 0.5;
+    let mut spots = Vec::new();
     for l in lo..hi {
         // Only the words that are looked at, not everything there was.
         let quiet = 1.0 - smooth((f.since(song.lines[l].end) - 1.0) / 1.5);
@@ -293,6 +300,9 @@ pub fn wall(f: &Frame, c: &mut Canvas) {
                 let left = left + if song.rtl { width - full } else { 0.0 };
                 for w in &words {
                     let sw = &song.words[w.word];
+                    if close_by(f, w.word) {
+                        spots.push((w.word, vec2(left + w.x + w.width * 0.5, mid)));
+                    }
                     c.scope(w.word);
                     c.stay(w.word, f.since(sw.start) * quiet);
                     let n = w.shaped.letters.len().max(1) as f64;
@@ -316,6 +326,7 @@ pub fn wall(f: &Frame, c: &mut Canvas) {
         }
         y += gap;
     }
+    follow(f, c, 0.2, 0.18, 0.36, &spots);
 }
 
 /// Three reels of words, and a picture that changes with them.

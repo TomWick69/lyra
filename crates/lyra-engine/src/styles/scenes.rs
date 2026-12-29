@@ -140,6 +140,7 @@ fn code(f: &Frame, c: &mut Canvas, icons: bool) {
     let mut spelt = String::new();
     let mut caret: Option<Vec2> = None;
     let mut busy = 0.0f32;
+    let mut spots = Vec::new();
     for l in now.saturating_sub(7)..=now {
         // How many lines back it is, on its way there while the page scrolls.
         let back = ((now - l) as f32 - scroll).max(0.0);
@@ -203,6 +204,10 @@ fn code(f: &Frame, c: &mut Canvas, icons: bool) {
         let mut cursor = start;
         for (n, (p, t)) in pieces.iter().zip(&typed).enumerate() {
             let (s, rtl) = (&t.shaped, t.shaped.rtl);
+            if let Some(w) = p.word.filter(|w| close_by(f, *w)) {
+                // Only along the line: the page scrolls by itself.
+                spots.push((w, vec2(t.x + t.wide * 0.5, f.center.y)));
+            }
             // From the end where the typing starts, `d` along.
             let along = |d: f32| if rtl { t.x + t.wide - d } else { t.x + d };
             c.scope(l * 1000 + n * 40 + 10);
@@ -254,6 +259,7 @@ fn code(f: &Frame, c: &mut Canvas, icons: bool) {
         }
         caret = Some(here);
     }
+    follow(f, c, 0.2, 0.13, 0.36, &spots);
 }
 
 /// The first `t` of a curve.
@@ -436,12 +442,36 @@ pub fn branches(f: &Frame, c: &mut Canvas) {
 /// Each line traced across the sky, star by star.
 pub fn constellation(f: &Frame, c: &mut Canvas) {
     let song = f.song;
+    let em = f.em * 0.76;
+    // Where star `k` of phrase `id` stands. An old constellation recedes, and the sky carries it round.
+    let gone = |id: usize| smooth(f.since(song.phrases[id].leave - 0.36) / 0.44);
+    let place = |id: usize, k: usize| {
+        let (count, out) = (song.phrases[id].words().len(), gone(id));
+        let own = |k: usize| hash(id, 980 + k);
+        let span = (f.size.x * 0.74).min(em * 3.1 * count as f32);
+        let lean = (hash(id, 8) - 0.5) * 0.12 + 0.012 * f.wave(0.5, 0.0) + (own(0) - 0.5) * 0.3 * out * out;
+        let away = vec2((own(1) - 0.5) * 1.6, lerp(-1.2, 0.5, own(2))) * em * out;
+        let far = 1.0 - out * lerp(0.1, 0.24, own(3));
+        let t = if count > 1 { k as f32 / (count - 1) as f32 - 0.5 } else { 0.0 } * if song.rtl { -1.0 } else { 1.0 };
+        let zig = if k % 2 == 0 { -1.0 } else { 1.0 };
+        let up = zig * (0.55 + 0.75 * hash(id * 13 + k, 6)) * em * 1.35;
+        let q = Vec2::from_angle(lean).rotate(vec2(t * span, up + (t * 3.0 + id as f32).sin() * em * 0.8));
+        f.center + q * far + away
+    };
+    let next = song.phrases.partition_point(|p| p.start - 0.3 <= f.t);
+    let ahead = song.phrases.partition_point(|p| p.start - 0.6 <= f.t);
+    let spots: Vec<(usize, Vec2)> = (next.saturating_sub(4)..ahead)
+        .flat_map(|id| song.phrases[id].words().enumerate().map(move |(k, i)| (id, k, i)))
+        .map(|(id, k, i)| (i, place(id, k)))
+        .collect();
+    follow(f, c, 0.45, 0.13, 0.28, &spots);
     for i in 0..90 {
         let deep = 0.3 + 0.7 * hash(i, 3);
         // The sky turns, slowly. Stars set on one side and rise on the other.
         let drift = (f.wall * (f.em * 0.03 * deep) as f64 / f.size.x as f64).fract() as f32;
         let across = (hash(i, 1) + drift).fract();
-        let p = vec2(across, hash(i, 2)) * f.size;
+        // The deeper it is in the sky, the less it moves when the camera does.
+        let p = c.afar(vec2(across, hash(i, 2)) * f.size, 0.1 + 0.5 * deep * deep);
         let twinkle = 0.55 + 0.45 * f.wave(0.6 + 1.6 * hash(i, 4) as f64, i as f32);
         let edge = smooth(across / 0.05) * smooth((1.0 - across) / 0.05);
         c.scope(700_000 + i);
@@ -460,29 +490,16 @@ pub fn constellation(f: &Frame, c: &mut Canvas) {
         c.scope(690_000);
         c.curve([tail, (tail + head) * 0.5, head], [0.0, f.em * 0.03], [Rgb::WHITE.a(0.0), light], 0.0);
     }
-    let next = song.phrases.partition_point(|p| p.start - 0.3 <= f.t);
     for id in next.saturating_sub(2)..next {
         let p = &song.phrases[id];
-        let out = smooth(f.since(p.leave - 0.36) / 0.44);
+        let out = gone(id);
         if out >= 1.0 {
             continue;
         }
         let own = |k: usize| hash(id, 980 + k);
         let words = p.words();
         let count = words.len();
-        let em = f.em * 0.76;
-        let span = (f.size.x * 0.74).min(em * 3.1 * count as f32);
-        // An old constellation recedes, and the sky carries it round.
-        let lean = (hash(id, 8) - 0.5) * 0.12 + 0.012 * f.wave(0.5, 0.0) + (own(0) - 0.5) * 0.3 * out * out;
-        let gone = vec2((own(1) - 0.5) * 1.6, lerp(-1.2, 0.5, own(2))) * em * out;
-        let far = 1.0 - out * lerp(0.1, 0.24, own(3));
-        let place = |k: usize| {
-            let t = if count > 1 { k as f32 / (count - 1) as f32 - 0.5 } else { 0.0 } * if song.rtl { -1.0 } else { 1.0 };
-            let zig = if k % 2 == 0 { -1.0 } else { 1.0 };
-            let up = zig * (0.55 + 0.75 * hash(id * 13 + k, 6)) * em * 1.35;
-            let q = Vec2::from_angle(lean).rotate(vec2(t * span, up + (t * 3.0 + id as f32).sin() * em * 0.8));
-            f.center + q * far + gone
-        };
+        let place = |k: usize| place(id, k);
         let alpha = 1.0 - out;
         for k in 1..count {
             let g = in_out_sine(f.since(song.words[words.start + k].start - 0.34) / 0.34);

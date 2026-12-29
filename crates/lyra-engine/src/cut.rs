@@ -1,7 +1,7 @@
 //! Cuts: the moves with which one part of a song makes way for the next. Both sides of a cut
 //! are finished layers, and one camera move carries the first away and brings the second.
 
-use crate::canvas::{grow, Drawn, Drew, Quad, GLASS, IMAGE, PANE};
+use crate::canvas::{grow, Drawn, Drew, Quad, IMAGE};
 use crate::ease::*;
 use crate::soul::Lean;
 use glam::{vec2, vec3, Affine2, Mat2, Mat3, Vec2};
@@ -77,7 +77,7 @@ impl Carry {
         q.color[3] *= self.alpha;
         // Glass is never out of focus, and has other things where the rest has its blur and its
         // second colour.
-        if q.kind == GLASS || q.kind == PANE {
+        if q.is_glass() {
             return;
         }
         if q.blur > 0.0 {
@@ -96,7 +96,7 @@ impl Carry {
 }
 
 /// Turns and grows around `at`, then moves by `by`.
-fn about(at: Vec2, scale: Vec2, turn: f32, by: Vec2) -> Mat3 {
+pub(crate) fn about(at: Vec2, scale: Vec2, turn: f32, by: Vec2) -> Mat3 {
     Mat3::from(Affine2::from_scale_angle_translation(scale, turn, at + by) * Affine2::from_translation(-at))
 }
 

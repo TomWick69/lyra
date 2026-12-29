@@ -260,11 +260,15 @@ fn filling(t: texture_2d<f32>, hazy: texture_2d<f32>, p: vec2f, lean: vec3f, scr
     let mid = 0.5 + (1.0 - part) * 0.25 * vec2f(sin(time * 0.4), cos(time * 0.5)) - lean.xy * part;
     let uv = clamp(mid, half, 1.0 - half) + (p - 0.5) * 2.0 * half;
     let deep = depth(t, blur);
-    if frost > blur { return blurred(t, uv, depth(t, frost)); }
-    // With at least four of its pixels to every one that is left of the picture.
-    if max(size.x, size.y) <= 160.0 * exp2(floor(deep)) { return textureSampleLevel(hazy, smp, uv, 0.0).rgb; }
     // Never finer than the screen can show.
-    return blurred(t, uv, max(deep, log2(max(part.x * size.x / screen.x, 1.0))));
+    var level = max(deep, log2(max(part.x * size.x / screen.x, 1.0)));
+    if frost > blur {
+        level = depth(t, frost);
+    } else if max(size.x, size.y) <= 160.0 * exp2(floor(deep)) {
+        // With at least four of its pixels to every one that is left of the picture.
+        return textureSampleLevel(hazy, smp, uv, 0.0).rgb;
+    }
+    return blurred(t, uv, level);
 }
 
 // Fills a small texture with a blurred picture. `g.fade` is how blurred.
@@ -312,40 +316,56 @@ fn behind(at: vec2f, frost: f32) -> vec3f {
     return scenery(p, g.back.xyz, g.shade.xyz, g.lean.xyz, g.size, frost) * g.back.w;
 }
 
-// Thick glass with a round rim. `at` is the place in pixels, `deep` how far inside the edge it is
-// as a share of the rim, and `out` the way to that edge, shorter where another is as near. `rim`
-// and `thick` are in pixels, and `lamp` is the angle the light comes from.
-fn glass(at: vec2f, deep: f32, out: vec2f, rim: f32, thick: f32, tint: vec3f, milk: f32, frost: f32, lamp: f32) -> vec3f {
-    let y = 1.0 - clamp(deep, 0.0, 1.0);
+// A place on thick glass with a round rim.
+struct Piece {
+    // In pixels, where it is, and the way to the nearest edge, shorter where another is as near.
+    at: vec2f,
+    out: vec2f,
+    // How far inside that edge it is, as a share of the rim.
+    deep: f32,
+    // Both in pixels.
+    rim: f32,
+    thick: f32,
+    tint: vec3f,
+    milk: f32,
+    frost: f32,
+    // The angle the light comes from.
+    lamp: f32,
+};
+
+fn glass(q: Piece) -> vec3f {
+    let y = 1.0 - clamp(q.deep, 0.0, 1.0);
     // The rim is a quarter of a squircle: upright at the edge, and flat well before the middle.
     let rest = max(1.0 - y * y * y * y, 0.002);
     let rise = sqrt(sqrt(rest));
-    let n = normalize(vec3f(out * (y * y * y * rise / rest), 1.0));
-    let to = vec2f(cos(lamp), sin(lamp));
-    let lit = dot(out, to);
-    var c: vec3f;
-    if y <= 0.0 {
-        c = behind(at, frost);
-    } else {
-        // Light turns towards the thick part, and each colour a little differently.
-        let into = refract(vec3f(0.0, 0.0, -1.0), n, 0.667);
-        let bend = into.xy / max(-into.z, 0.2) * (thick + rim * rise);
-        c = vec3f(behind(at + bend * 0.9, frost).r, behind(at + bend, frost).g, behind(at + bend * 1.1, frost).b);
-        // It is packed closer there, and brighter.
-        c *= 1.0 + 0.7 * y * y;
+    let n = normalize(vec3f(q.out * (y * y * y * rise / rest), 1.0));
+    let to = vec2f(cos(q.lamp), sin(q.lamp));
+    let lit = dot(q.out, to);
+    // Light turns towards the thick part, and each colour a little differently.
+    let into = refract(vec3f(0.0, 0.0, -1.0), n, 0.667);
+    let bend = into.xy / max(-into.z, 0.2) * (q.thick + q.rim * rise);
+    // In one place, or the whole scenery would be built into the program three times.
+    var c = vec3f(0.0);
+    let looks = select(3, 1, y <= 0.0);
+    for (var i = 0; i < looks; i++) {
+        let seen = behind(q.at + bend * (0.9 + 0.1 * f32(i)), q.frost);
+        let one = vec3f(vec3i(0, 1, 2) == vec3i(i));
+        c += seen * select(one, vec3f(1.0), looks == 1);
     }
+    // It is packed closer at the rim, and brighter.
+    c *= 1.0 + 0.7 * y * y;
     c = max(mix(vec3f(dot(c, LUMA)), c, 1.3), vec3f(0.0));
-    c = mix(c, tint, milk);
+    c = mix(c, q.tint, q.milk);
     // Over something dark it has a little light of its own, or nobody could read it.
-    c += tint * (0.24 + milk) * max(0.34 - dot(c, LUMA), 0.0);
+    c += q.tint * (0.24 + q.milk) * max(0.34 - dot(c, LUMA), 0.0);
     // Something bright is mirrored in all of it, and wanders with the light.
-    let sheen = 0.5 + 0.5 * cos(TAU * (dot(at, vec2f(0.8, 0.6)) / g.size.y * 1.7 - lamp * 1.1));
-    c += tint * 0.1 * pow(sheen, 6.0);
+    let sheen = 0.5 + 0.5 * cos(TAU * (dot(q.at, vec2f(0.8, 0.6)) / g.size.y * 1.7 - q.lamp * 1.1));
+    c += q.tint * 0.1 * pow(sheen, 6.0);
     if y <= 0.0 { return clamp(c, vec3f(0.0), vec3f(1.0)); }
     // Light gathers towards the edge, and more of it where it comes from.
     let around = colours(vec2f(0.5) + n.xy * 0.45, g.back.x);
     let gather = y * y * y * (0.5 + 0.5 * lit);
-    c += (1.0 - c) * mix(around, tint, 0.5) * gather * 0.55;
+    c += (1.0 - c) * mix(around, q.tint, 0.5) * gather * 0.55;
     c *= 1.0 - 0.3 * y * y * clamp(-lit, 0.0, 1.0);
     // What is around it is mirrored in the rim, the more the steeper it gets.
     let steep = pow(1.0 - n.z, 3.0);
@@ -354,10 +374,10 @@ fn glass(at: vec2f, deep: f32, out: vec2f, rim: f32, thick: f32, tint: vec3f, mi
     let near = normalize(normalize(vec3f(to * 0.8, 0.6)) + vec3f(0.0, 0.0, 1.0));
     c += (1.0 - c) * 0.5 * pow(max(dot(n, near), 0.0), 40.0);
     // A bright line along the very edge, where it faces the light or looks away from it.
-    let line = 1.0 - smoothstep(0.35, 1.0, deep * rim / min(max(1.7, rim * 0.13), rim * 0.4));
+    let line = 1.0 - smoothstep(0.35, 1.0, q.deep * q.rim / min(max(1.7, q.rim * 0.13), q.rim * 0.4));
     let bright = 0.2 + 0.8 * pow(abs(lit), 1.5) * select(0.75, 1.0, lit > 0.0);
     // Warm on one side of the light, and cool on the other.
-    let hue = 0.5 + 0.5 * (out.x * to.y - out.y * to.x);
+    let hue = 0.5 + 0.5 * (q.out.x * to.y - q.out.y * to.x);
     return clamp(mix(c, mix(vec3f(0.88, 0.95, 1.0), vec3f(1.0, 0.95, 0.88), hue), line * bright), vec3f(0.0), vec3f(1.0));
 }
 
@@ -508,50 +528,65 @@ fn fs(v: V) -> @location(0) vec4f {
     } else if kind < 4.5 {
         let b = backdrop(v);
         return vec4f(b * v.color.a, v.color.a);
-    } else if kind < 5.5 {
-        return thread(v, dx, dy, unit) * in_band(v);
     } else {
-        let thick = v.m.y;
-        var d: f32;
-        var under: f32;
-        var seen = vec3f(0.0);
-        if kind < 6.5 {
-            let s = slab(v.uv, v.a.xy, v.a.z);
-            d = s.x;
-            if d > -unit {
-                let out = vec2f(dot(s.yz, dx), dot(s.yz, dy)) / unit;
-                let rim = v.a.w;
-                let milk = v.b.x * (1.0 - 0.3 * v.uv.y / v.a.y);
-                seen = glass(v.at, d / rim, out, rim / unit, rim * (0.6 + 2.6 * thick) / unit, c.rgb, milk, v.color2.x, v.m.x);
-                seen *= 1.0 - v.m.z;
-            }
-            let low = slab(v.uv - dy * v.a.w * 0.45 / unit, v.a.xy, v.a.z).x;
-            let soft = clamp(1.0 + min(low, 0.0) / (v.a.w * 1.9), 0.0, 1.0);
-            under = v.color2.y * soft * soft;
-        } else {
-            d = liquid(v, v.uv);
-            // Of the letter's own size: as much of its strokes as there is.
-            let rim = 6.0 + 6.0 * thick;
-            if d > -unit {
-                let e = 1.2;
-                let slope = vec2f(
-                    liquid(v, v.uv + vec2f(e, 0.0)) - liquid(v, v.uv - vec2f(e, 0.0)),
-                    liquid(v, v.uv + vec2f(0.0, e)) - liquid(v, v.uv - vec2f(0.0, e)),
-                ) / (2.0 * e);
-                let out = -vec2f(dot(slope, dx), dot(slope, dy)) / unit;
-                let shade = floor(v.m.z) / 100.0;
-                // It is lightest at the top.
-                let down = (v.uv.y - v.b.y - SPREAD) / max(v.b.w - v.b.y - 2.0 * SPREAD, 1.0);
-                let milk = fract(v.m.z) * (1.5 - clamp(down, 0.0, 1.0));
-                seen = glass(v.at, d / rim, out, rim / unit, (6.0 + 40.0 * thick) / unit, c.rgb, milk, 0.0, v.m.x);
-                seen *= 1.0 - shade;
-            }
-            let low = liquid(v, v.uv - dy * 3.0 / unit);
-            let soft = clamp(1.0 + min(low, 0.0) / (SPREAD * 0.85), 0.0, 1.0);
-            under = 0.3 * soft * soft * soft;
-        }
-        k = clamp(d / unit + 0.5, 0.0, 1.0);
-        return vec4f(seen * k, k + (1.0 - k) * under) * c.a * in_band(v);
+        return thread(v, dx, dy, unit) * in_band(v);
     }
     return vec4f(c.rgb * k, k) * in_band(v);
+}
+
+// Slabs and letters of glass. They have a program of their own, so that nothing else has to wait
+// for it.
+@fragment
+fn fs_glass(v: V) -> @location(0) vec4f {
+    let dx = dpdx(v.uv);
+    let dy = dpdy(v.uv);
+    let unit = max(sqrt(abs(dx.x * dy.y - dx.y * dy.x)), 1e-5);
+    let thick = v.m.y;
+    var q: Piece;
+    q.at = v.at;
+    q.tint = v.color.rgb;
+    q.lamp = v.m.x;
+    // How far inside the edge it is, how much light is taken away, and how dark the shadow is.
+    var d: f32;
+    var shade: f32;
+    var under: f32;
+    if v.m.w < 6.5 {
+        let s = slab(v.uv, v.a.xy, v.a.z);
+        d = s.x;
+        q.out = vec2f(dot(s.yz, dx), dot(s.yz, dy)) / unit;
+        q.rim = v.a.w;
+        q.thick = v.a.w * (0.6 + 2.6 * thick);
+        q.milk = v.b.x * (1.0 - 0.3 * v.uv.y / v.a.y);
+        q.frost = v.color2.x;
+        shade = v.m.z;
+        let low = slab(v.uv - dy * v.a.w * 0.45 / unit, v.a.xy, v.a.z).x;
+        let soft = clamp(1.0 + min(low, 0.0) / (v.a.w * 1.9), 0.0, 1.0);
+        under = v.color2.y * soft * soft;
+    } else {
+        // Here, on all four sides for the slope, and above for the shadow.
+        let e = 1.2;
+        d = liquid(v, v.uv);
+        let slope = vec2f(
+            liquid(v, v.uv + vec2f(e, 0.0)) - liquid(v, v.uv - vec2f(e, 0.0)),
+            liquid(v, v.uv + vec2f(0.0, e)) - liquid(v, v.uv - vec2f(0.0, e)),
+        ) / (2.0 * e);
+        q.out = -vec2f(dot(slope, dx), dot(slope, dy)) / unit;
+        // Of the letter's own size: as much of its strokes as there is.
+        q.rim = 6.0 + 6.0 * thick;
+        q.thick = 6.0 + 40.0 * thick;
+        // It is lightest at the top.
+        let down = (v.uv.y - v.b.y - SPREAD) / max(v.b.w - v.b.y - 2.0 * SPREAD, 1.0);
+        q.milk = fract(v.m.z) * (1.5 - clamp(down, 0.0, 1.0));
+        shade = floor(v.m.z) / 100.0;
+        let low = liquid(v, v.uv - dy * 3.0 / unit);
+        let soft = clamp(1.0 + min(low, 0.0) / (SPREAD * 0.85), 0.0, 1.0);
+        under = 0.3 * soft * soft * soft;
+    }
+    q.deep = d / q.rim;
+    q.rim /= unit;
+    q.thick /= unit;
+    var seen = vec3f(0.0);
+    if d > -unit { seen = glass(q) * (1.0 - shade); }
+    let k = clamp(d / unit + 0.5, 0.0, 1.0);
+    return vec4f(seen * k, k + (1.0 - k) * under) * v.color.a * in_band(v);
 }

@@ -42,6 +42,7 @@ pub fn karaoke(f: &Frame, c: &mut Canvas) {
     for l in lo..now {
         top -= tall(l);
     }
+    let mut spots = Vec::new();
     for l in lo..hi {
         let d = (l as f32 - pos).abs();
         let live = (1.0 - d).max(0.0) * (1.0 - 0.75 * open);
@@ -63,6 +64,9 @@ pub fn karaoke(f: &Frame, c: &mut Canvas) {
                 let held = (sw.end - sw.start) as f32;
                 let through = (f.since(sw.start) / held.max(0.08)).clamp(0.0, 1.0);
                 let shaped = w.shaped.clone();
+                if close_by(f, w.word) {
+                    spots.push((w.word, vec2(left + w.x + w.width * 0.5, y + height * 0.5)));
+                }
                 let sung = f.theme.secondary.mix(f.theme.lyric.mix(Rgb::WHITE, 0.25), if l < now { live } else { 1.0 });
                 let mut ink = Ink::new(sung).alpha(fade).blur(soft);
                 ink.right = f.theme.secondary;
@@ -90,6 +94,7 @@ pub fn karaoke(f: &Frame, c: &mut Canvas) {
         c.xf = old;
         top += tall(l);
     }
+    follow(f, c, 0.2, 0.08, 0.2, &spots);
 }
 
 /// A sign being switched on, tube by tube.

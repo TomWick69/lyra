@@ -559,7 +559,8 @@ pub fn reveal(f: &Frame, c: &mut Canvas) {
     let room = (f.size.x * 0.64).min(f.em * 11.0);
     let left = f.center.x - room * 0.5;
     let begun = song.phrases.partition_point(|p| p.start - 0.2 <= f.t);
-    for id in song.phrases.partition_point(|p| p.leave + 0.6 < f.t)..begun {
+    let mut spots = Vec::new();
+    for id in song.phrases.partition_point(|p| p.leave + 1.2 < f.t)..begun {
         let p = &song.phrases[id];
         let own = |k: usize| hash(id, 670 + k);
         let side = if own(0) < 0.5 { -1.0 } else { 1.0 };
@@ -584,6 +585,7 @@ pub fn reveal(f: &Frame, c: &mut Canvas) {
             let base = f.center.y + f.em * 0.42 - (rows - 1 - n) as f32 * height;
             let x0 = (step * n as f32).min(room - full);
             let x0 = left + if song.rtl { room - full - x0 } else { x0 };
+            spots.extend(words.iter().map(|w| (w.word, vec2(x0 + w.x + w.width * 0.5, base - em * 0.3))));
             let rest = |x: f32| if x <= 0.0 { 1.0 } else { (-x * 8.5).exp() * (1.0 + x * 2.0) };
             let going = f.since(p.leave - 0.2) - n as f32 * 0.03;
             c.cut(base - em * top, base + em * low, |c| {
@@ -622,6 +624,8 @@ pub fn reveal(f: &Frame, c: &mut Canvas) {
             });
         }
     }
+
+    follow(f, c, 0.2, 0.12, 0.3, &spots);
 
     // The rule, drawn as the song begins.
     let start = (first.start - 1.2).max(0.1);
