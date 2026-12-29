@@ -336,7 +336,7 @@ fn phrase(f: &Frame, c: &mut Canvas, h: &Hung, mid: Vec2, see: &dyn Fn(Vec2) -> 
                 for (k, d) in [-1.0f32, 1.0].into_iter().enumerate() {
                     let held = if d == side { 1.0 } else { 1.0 - smooth(loose / 0.03) };
                     let a = top + vec2(d * grip, 0.0);
-                    let seen = smooth((x - pass(sw) * k as f32) / 0.08);
+                    let seen = smooth((x - pass(sw) * w.along(k as f32)) / 0.08);
                     let b = a + vec2(0.0, em * 0.3 * seen);
                     c.line(a, b, em * 0.016, silk.a(0.7 * alpha * held * seen));
                 }
@@ -359,7 +359,7 @@ fn phrase(f: &Frame, c: &mut Canvas, h: &Hung, mid: Vec2, see: &dyn Fn(Vec2) -> 
                 let at = vec2(mid.x + s.left + w.text_x, y + w.shaped.cap * 0.5 * em);
                 let color = f.theme.lyric.mix(Rgb::WHITE, glint * 0.5);
                 c.word(&w.shaped, at, em, |k, lx| {
-                    let mut p = place(k, (w.text_x - w.x + lx * em) / w.width.max(1.0));
+                    let mut p = place(k, w.along((w.text_x - w.x + lx * em) / w.width.max(1.0)));
                     p.ink = p.ink.paint(color);
                     Some(p)
                 });
@@ -410,15 +410,15 @@ fn spider(f: &Frame, c: &mut Canvas, near: &[Hung], rest_before: impl Fn(usize) 
                 let sw = &words[w.word];
                 let due = sw.start - 0.03;
                 let on = |x: f32| h.at + vec2(x, s.line + s.sag(f, h.em, x) - h.em * 0.02);
-                let left = s.left + w.x;
+                let along = |run: f32| on(s.left + w.x + w.width * w.along(run));
                 // On to the next word when it is done with this one, but it leaves early for
                 // another strand: that is a long way.
                 let leave = if n > 0 { free.max(due - lead).min(due - 0.05) } else { due - lead };
-                way.go(f, on(left), leave, due);
+                way.go(f, along(0.0), leave, due);
                 lead = 0.34;
                 let run = sat(f.since(due) / pass(sw));
                 if run > 0.0 {
-                    way.at = on(left + w.width * run);
+                    way.at = along(run);
                     way.busy = way.busy.max(smooth(run.min(1.0 - run) * 6.0));
                 }
                 free = due + pass(sw) as f64;

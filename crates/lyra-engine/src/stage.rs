@@ -542,7 +542,7 @@ fn one_line(c: &mut Canvas, font: &str, words: &str, at: Vec2, em: f32, room: f3
     // Text that runs right to left starts at its right end.
     let start = if long && line.rtl { room - width } else { 0.0 };
     c.word(&line, at + vec2(start * em, 0.0), em, |i, x| {
-        let (x, w) = (x + start, line.letters[i].w);
+        let (x, w) = (x + start, line.letters[line.read(i)].w);
         let left = if line.rtl { x } else { room - x - w };
         let a = if long { sat(left / 3.0) } else { 1.0 };
         (a > 0.0).then(|| Pose::still(Ink::new(ink).alpha(alpha * a)))

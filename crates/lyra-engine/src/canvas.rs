@@ -435,10 +435,11 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// A word, letter by letter. `at` is its left end on the baseline.
+    /// A word, letter by letter. `at` is its left end on the baseline. `pose` is given which
+    /// letter it is in the order they are read, and where it is from the left end, in ems.
     pub fn word(&mut self, s: &Shaped, at: Vec2, em: f32, mut pose: impl FnMut(usize, f32) -> Option<Pose>) {
         for (i, l) in s.letters.iter().enumerate() {
-            let Some(p) = pose(i, l.x) else {
+            let Some(p) = pose(s.read(i), l.x) else {
                 self.skip(l.glyphs.len());
                 continue;
             };

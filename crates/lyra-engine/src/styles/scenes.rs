@@ -42,20 +42,27 @@ impl<'a> Piece<'a> {
     }
 
     /// Names in code have no commas or capitals.
-    fn spell(&self, out: &mut Vec<char>) {
+    fn spell(&self, out: &mut String) {
         out.clear();
         if self.word.is_some() && self.tok == Tok::Name {
-            out.extend(self.text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase));
+            // Signs that belong to a letter stay with it.
+            let sign = |c: char| matches!(c as u32, 0x300..=0x36f | 0x900..=0x963 | 0x971..=0xdff | 0xe31..=0xe4e | 0x200c | 0x200d);
+            out.extend(self.text.chars().filter(|&c| c.is_alphanumeric() || sign(c)).flat_map(char::to_lowercase));
             if out.is_empty() {
                 out.push('_');
             }
         } else {
-            out.extend(self.text.chars());
-        }
-        if self.space {
-            out.push(' ');
+            out.push_str(self.text);
         }
     }
+}
+
+/// A piece on its line: how far its icon has popped up, and where it is, in pixels.
+struct Typed {
+    shaped: Arc<Shaped>,
+    pop: f32,
+    x: f32,
+    wide: f32,
 }
 
 /// A line of the song as a line of code.
@@ -111,7 +118,8 @@ fn code(f: &Frame, c: &mut Canvas, icons: bool) {
     };
     let mono = c.text.font("mono");
     let em = f.em * 0.47;
-    let adv = c.text.shape(mono, "m").width * em;
+    let cell = c.text.shape(mono, "m").width;
+    let adv = cell * em;
     let height = em * 1.75;
     let cols = 46.0f32;
     let left = f.center.x - adv * cols * 0.5;
@@ -126,8 +134,8 @@ fn code(f: &Frame, c: &mut Canvas, icons: bool) {
     };
     let red = Rgb::hex(0xff3b46);
     let mut pieces: Vec<Piece> = Vec::new();
-    let mut letters: Vec<char> = Vec::new();
-    let mut utf8 = [0; 4];
+    let mut typed: Vec<Typed> = Vec::new();
+    let mut spelt = String::new();
     let mut caret: Option<Vec2> = None;
     let mut busy = 0.0f32;
     for l in now.saturating_sub(7)..=now {
@@ -139,21 +147,46 @@ fn code(f: &Frame, c: &mut Canvas, icons: bool) {
             continue;
         }
         if l < head {
-            let text = [song.title.as_str(), song.artist.as_str()][l];
             pieces.clear();
             pieces.push(Piece::mark(["// ", "// by "][l], Tok::Key, begin(l)));
-            pieces.push(Piece::mark(text, Tok::Key, begin(l) + 0.12));
+            let mut at = begin(l) + 0.12;
+            for word in [&song.title, &song.artist][l].split_whitespace() {
+                pieces.push(Piece { space: true, ..Piece::mark(word, Tok::Key, at) });
+                at += (word.chars().count() + 1) as f64 * 0.045;
+            }
         } else {
             statement(song, l - head, &mut pieces);
         }
         let icon_of = |p: &Piece| p.word.filter(|_| icons && f.icons).and_then(|w| song.words[w].icon);
         // Long lines shrink rather than wrap.
-        let mut chars = 5 + depth(l) * 2;
-        for p in &pieces {
-            chars += p.text.chars().count() + p.space as usize + 2 * icon_of(p).is_some() as usize;
+        let mut wide = cell * (5 + depth(l) * 2) as f32;
+        typed.clear();
+        for (n, p) in pieces.iter().enumerate() {
+            p.spell(&mut spelt);
+            let shaped = c.text.shape(mono, &spelt);
+            let icon = icon_of(p).is_some();
+            wide += shaped.width + cell * (p.space as u8 + 2 * icon as u8) as f32;
+            let pop = if icon { spring(f.since(p.at), 240.0, lerp(12.0, 18.0, hash(l, n))) } else { 0.0 };
+            typed.push(Typed { shaped, pop, x: 0.0, wide: 0.0 });
         }
-        let squeeze = (cols * 0.96 / chars as f32).min(1.0);
+        let squeeze = (cols * 0.96 * cell / wide).min(1.0);
         let (e, a) = (em * squeeze, adv * squeeze);
+        let room = |t: &Typed| e * 1.25 * smooth(t.pop);
+        let start = left + adv * 4.0 + depth(l) as f32 * 2.0 * a;
+        let mut x = start;
+        for (p, t) in pieces.iter().zip(&mut typed) {
+            t.x = x;
+            t.wide = room(t) + t.shaped.width * e + if p.space { a } else { 0.0 };
+            x += t.wide;
+        }
+        // Words that are read from right to left are laid out that way too.
+        for run in typed.chunk_by_mut(|a, b| a.shaped.rtl && b.shaped.rtl).filter(|run| run[0].shaped.rtl) {
+            let (from, last) = (run[0].x, &run[run.len() - 1]);
+            let to = last.x + last.wide;
+            for t in run {
+                t.x = from + to - t.x - t.wide;
+            }
+        }
         c.scope(l * 1000);
         let gutter = Ink::new(f.theme.secondary).alpha(fade * 0.45 * smooth(f.since(begin(l)) / 0.2));
         for (place, unit) in [100, 10, 1].into_iter().enumerate().filter(|(_, unit)| l + 1 >= *unit) {
@@ -161,47 +194,47 @@ fn code(f: &Frame, c: &mut Canvas, icons: bool) {
             let digit = c.text.shape(mono, &"0123456789"[d..d + 1]);
             c.word(&digit, vec2(left + place as f32 * adv * 0.8, y), em * 0.8, |_, _| Some(Pose::still(gutter)));
         }
-        let mut x = left + adv * 4.0 + depth(l) as f32 * 2.0 * a;
         // The caret glides after what is typed instead of hopping from letter to letter.
-        let mut cursor = x;
-        for (n, p) in pieces.iter().enumerate() {
+        let mut cursor = start;
+        for (n, (p, t)) in pieces.iter().zip(&typed).enumerate() {
+            let (s, rtl) = (&t.shaped, t.shaped.rtl);
+            // From the end where the typing starts, `d` along.
+            let along = |d: f32| if rtl { t.x + t.wide - d } else { t.x + d };
             c.scope(l * 1000 + n * 40 + 10);
             if let Some(icon) = icon_of(p) {
-                let s = spring(f.since(p.at), 240.0, lerp(12.0, 18.0, hash(l, n)));
-                if s > 0.0 {
-                    let pose = Pose { scale: s, turn: (1.0 - s) * 0.6, ..Pose::still(Ink::new(f.theme.secondary).alpha(fade)) };
-                    c.icon(icon, vec2(x + e * 0.55, y - e * 0.34), e * 1.05, &pose);
-                    let room = e * 1.25 * smooth(s);
-                    x += room;
-                    cursor += room;
+                if t.pop > 0.0 {
+                    let pose = Pose { scale: t.pop, turn: (1.0 - t.pop) * 0.6, ..Pose::still(Ink::new(f.theme.secondary).alpha(fade)) };
+                    c.icon(icon, vec2(along(e * 0.55), y - e * 0.34), e * 1.05, &pose);
+                    cursor = lerp(cursor, along(room(t)), smooth(t.pop));
                 } else {
                     c.skip(1);
                 }
             }
-            p.spell(&mut letters);
+            let count = s.letters.len();
+            let strokes = count + p.space as usize;
             let step = match p.word {
-                Some(w) => ((song.words[w].end - song.words[w].start) * 0.7 / letters.len() as f64).min(0.05),
+                Some(w) => ((song.words[w].end - song.words[w].start) * 0.7 / strokes as f64).min(0.05),
                 None if l < head => 0.045,
                 None => 0.02,
             };
-            for (i, ch) in letters.iter().enumerate() {
-                // Nobody types like a metronome.
-                let at = p.at + (i as f64 + 0.7 * hash(l * 131 + n * 17 + i, 960) as f64) * step;
-                let age = f.since(at);
+            // Nobody types like a metronome.
+            let age = |i: usize| f.since(p.at + (i as f64 + 0.7 * hash(l * 131 + n * 17 + i, 960) as f64) * step);
+            let mut done = room(t);
+            for i in 0..strokes {
+                done += if i < count { s.letters[s.read(i)].w * e } else { a };
+                let age = age(i);
                 if age >= -0.05 {
-                    cursor += a * smooth((age + 0.05) / 0.06);
+                    cursor = lerp(cursor, along(done), smooth((age + 0.05) / 0.06));
                     busy = busy.max(smooth((age + 0.05) / 0.04) * (1.0 - smooth((age - 0.4) / 0.12)));
                 }
-                if age >= 0.0 && *ch != ' ' {
-                    let s = c.text.shape(mono, ch.encode_utf8(&mut utf8));
-                    let hot = (-age * 5.0).exp();
-                    let ink = Ink::new(color(p.tok).mix(Rgb::WHITE, hot * 0.6)).alpha(fade * smooth((age + 0.003) / 0.04));
-                    c.word(&s, vec2(x, y), e, |_, _| Some(Pose::still(ink)));
-                } else {
-                    c.skip(1);
-                }
-                x += a;
             }
+            let left = if rtl { along(done) + if p.space { a } else { 0.0 } } else { along(room(t)) };
+            c.word(s, vec2(left, y), e, |k, _| {
+                let age = age(k);
+                let hot = (-age * 5.0).exp();
+                let ink = Ink::new(color(p.tok).mix(Rgb::WHITE, hot * 0.6)).alpha(fade * smooth((age + 0.003) / 0.04));
+                (age >= 0.0).then(|| Pose::still(ink))
+            });
         }
         let here = vec2(cursor + e * 0.09, y - e * 0.36);
         if l == now {
@@ -229,12 +262,23 @@ pub fn branches(f: &Frame, c: &mut Canvas) {
     let song = f.song;
     let Some(now) = song.words.partition_point(|w| w.start - 0.35 <= f.t).checked_sub(1) else { return };
     let em = f.em * 0.8;
-    let step = |c: &mut Canvas, i: usize| {
-        let w = c.text.shape(f.font, &song.words[i].text).width;
-        let new_line = i > 0 && song.words[i].line != song.words[i - 1].line;
-        (w * 0.62 + if new_line { 2.2 } else { lerp(1.15, 1.6, hash(i, 10)) }) * em
-    };
     let height = |i: usize| ((i as f32 * 1.9).sin() * 0.7 + (hash(i, 11) - 0.5) * 1.5) * em;
+    let width = |c: &mut Canvas, i: usize| c.text.shape(f.font, &song.words[i].text).width;
+    let free = |c: &mut Canvas, i: usize| {
+        let new_line = i > 0 && song.words[i].line != song.words[i - 1].line;
+        width(c, i) * 0.62 + if new_line { 2.2 } else { lerp(1.15, 1.6, hash(i, 10)) }
+    };
+    let step = |c: &mut Canvas, i: usize| {
+        let mut step = free(c, i);
+        // Words on the same side of the branch do not run into each other.
+        for back in 1..=2.min(i) {
+            if (height(i) > 0.0) == (height(i - back) > 0.0) {
+                let apart = (width(c, i) + width(c, i - back)) * 0.5 + 0.35;
+                step = step.max(apart - if back == 2 { free(c, i - 1) } else { 0.0 });
+            }
+        }
+        step * em
+    };
     let lo = now.saturating_sub(11);
     let mut nodes = Vec::with_capacity(12);
     nodes.push(vec2(0.0, height(lo)));
@@ -427,7 +471,7 @@ pub fn constellation(f: &Frame, c: &mut Canvas) {
         let gone = vec2((own(1) - 0.5) * 1.6, lerp(-1.2, 0.5, own(2))) * em * out;
         let far = 1.0 - out * lerp(0.1, 0.24, own(3));
         let place = |k: usize| {
-            let t = if count > 1 { k as f32 / (count - 1) as f32 - 0.5 } else { 0.0 };
+            let t = if count > 1 { k as f32 / (count - 1) as f32 - 0.5 } else { 0.0 } * if song.rtl { -1.0 } else { 1.0 };
             let zig = if k % 2 == 0 { -1.0 } else { 1.0 };
             let up = zig * (0.55 + 0.75 * hash(id * 13 + k, 6)) * em * 1.35;
             let q = Vec2::from_angle(lean).rotate(vec2(t * span, up + (t * 3.0 + id as f32).sin() * em * 0.8));

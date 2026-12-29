@@ -135,8 +135,7 @@ fn phrase(f: &Frame, c: &mut Canvas, id: usize, p: &Phrase) {
             let origin = vec2(left + w.text_x, baseline);
             c.word(&shaped, origin, em, |i, lx| {
                 let x0 = origin.x + lx * em;
-                let x1 = x0 + shaped.letters[i].w * em;
-                let i = if shaped.rtl { shaped.letters.len() - 1 - i } else { i };
+                let x1 = x0 + shaped.letters[shaped.read(i)].w * em;
                 let mut pose = mood.enter(w.word, i + skip, turn_of(i + skip));
                 if shaped.joined {
                     pose.turn *= 0.3;

@@ -13,19 +13,27 @@ pub fn is_unspaced(c: char) -> bool {
         0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2ffff)
 }
 
+/// Scripts read from right to left: Hebrew, Arabic, and their neighbours.
+pub fn is_rtl(c: char) -> bool {
+    matches!(c as u32, 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfefe)
+}
+
 /// Splits a line into words; Chinese and Japanese are split per character.
 pub fn split_words(text: &str) -> Vec<(String, bool)> {
+    let opens = |c: char| "\u{300c}\u{300e}\u{3010}\u{300a}\u{3008}\u{ff08}([{\u{201c}\u{2018}\u{ab}".contains(c);
     let mut out: Vec<(String, bool)> = Vec::new();
     for chunk in text.split_whitespace() {
         let mut run = String::new();
         let mut parts: Vec<String> = Vec::new();
         for c in chunk.chars() {
             if is_unspaced(c) {
-                if !run.is_empty() {
+                // A bracket that opens belongs to what it holds.
+                if !run.chars().all(opens) {
                     parts.push(std::mem::take(&mut run));
                 }
-                parts.push(c.to_string());
-            } else if run.is_empty() && !c.is_alphanumeric() && parts.last().is_some() {
+                run.push(c);
+                parts.push(std::mem::take(&mut run));
+            } else if run.is_empty() && !c.is_alphanumeric() && !opens(c) && parts.last().is_some() {
                 // Punctuation stays with the character before it.
                 parts.last_mut().unwrap().push(c);
             } else {
@@ -137,6 +145,8 @@ mod tests {
         let t: Vec<_> = w.iter().map(|w| w.0.as_str()).collect();
         assert_eq!(t, ["月", "が", "綺", "麗、", "ね", "ok"]);
         assert!(w[4].1 && !w[0].1);
+        let t: Vec<_> = split_words("君は「大丈夫」と(yeah)笑").into_iter().map(|w| w.0).collect();
+        assert_eq!(t, ["君", "は", "「大", "丈", "夫」", "と", "(yeah)", "笑"]);
     }
 
     #[test]

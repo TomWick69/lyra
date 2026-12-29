@@ -70,7 +70,8 @@ pub fn wrap(f: &Frame, c: &mut Canvas, line: usize, em: f32, max: f32) -> Wrappe
 #[allow(clippy::too_many_arguments)]
 pub fn write(f: &Frame, c: &mut Canvas, w: &Wrapped, at: Vec2, em: f32, height: f32, dim: Rgb, lit: Rgb, alpha: f32) {
     for (n, r) in w.rows.iter().enumerate() {
-        let (words, _) = row(f, c.text, r.clone(), em, false);
+        let (words, full) = row(f, c.text, r.clone(), em, false);
+        let left = at.x + if f.song.rtl { w.width - full } else { 0.0 };
         for p in &words {
             let sw = &f.song.words[p.word];
             let x = f.since(sw.start - 0.04);
@@ -82,7 +83,7 @@ pub fn write(f: &Frame, c: &mut Canvas, w: &Wrapped, at: Vec2, em: f32, height: 
             c.scope(p.word * 8 + 5);
             let ink = Ink::new(dim.mix(lit, on)).alpha(alpha * lerp(0.55, 1.0, on));
             let y = at.y + (n as f32 + 0.5) * height + p.shaped.cap * 0.5 * em;
-            c.word(&p.shaped, vec2(at.x + p.text_x, y), em, |_, _| {
+            c.word(&p.shaped, vec2(left + p.text_x, y), em, |_, _| {
                 Some(Pose { shift: vec2(0.0, -high * hop), turn: tip, scale: 1.0 + 0.06 * hop, ..Pose::still(ink) })
             });
         }

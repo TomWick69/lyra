@@ -51,6 +51,8 @@ pub struct Song {
     pub words: Vec<SongWord>,
     pub lines: Vec<SongLine>,
     pub phrases: Vec<Phrase>,
+    /// Read from right to left.
+    pub rtl: bool,
 }
 
 /// Room on a row, in characters; an icon counts for `ICON`.
@@ -116,7 +118,8 @@ impl Song {
                 words[p.words().start + w].emphasis = true;
             }
         }
-        Song { title: track.title.clone(), artist: track.artist.clone(), words, lines, phrases }
+        let rtl = words.iter().filter(|w| w.text.contains(crate::timing::is_rtl)).count() * 2 > words.len();
+        Song { title: track.title.clone(), artist: track.artist.clone(), words, lines, phrases, rtl }
     }
 
     pub fn line_words(&self, line: usize) -> &[SongWord] {
@@ -291,6 +294,13 @@ mod tests {
 
     fn song(lrc: &str, title: &str) -> Song {
         Song::new(&Track { title: title.into(), ..Default::default() }, &parse_lrc(lrc, "t").unwrap())
+    }
+
+    #[test]
+    fn a_song_knows_which_way_it_is_read() {
+        assert!(song("[00:01.00]يا قمر الليل baby\n[00:04.00]قلبي معك", "x").rtl);
+        assert!(!song("[00:01.00]hold on habibi يا\n[00:04.00]until the morning", "x").rtl);
+        assert!(!song("[00:01.00]दिन बीते सारा", "x").rtl);
     }
 
     #[test]

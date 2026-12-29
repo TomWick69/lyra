@@ -38,17 +38,27 @@ pub fn ship(f: &Frame, c: &mut Canvas) {
     );
     // The wall rises as each new row begins, never twice at quite the same speed.
     let rise = in_out(f.since(song.words[first.start].start - 0.2) / lerp(0.32, 0.46, hash(first.start, 814)));
+    // Its size, and how far it reaches above and below its baseline.
+    let measure = |c: &mut Canvas, r: &Range<usize>| {
+        let (words, natural) = row(f, c.text, r.clone(), f.em, false);
+        let em = (f.em * width / natural.max(1.0)).clamp(f.em * 0.62, f.em * 2.1);
+        let (top, low) = reach(words.iter().map(|w| &w.shaped));
+        (em, em * top, em * low)
+    };
+    let mut next = measure(c, first);
     let mut y = f.center.y + f.em * 2.1;
     let mut hush = 1.0;
     let mut until = f.t;
     c.in_space(f.center, turn, f.em * (1.4 + 0.5 * f.wave(0.17, 0.0)) + knock * f.em * 0.7, |c| {
-        for (age, r) in rows.enumerate() {
+        let mut age = 0;
+        while let Some(r) = rows.next() {
             // A long silence clears the wall for good.
             hush *= 1.0 - smooth((until.min(f.t) - song.words[r.end - 1].end - 1.9) as f32 / 0.7);
             until = song.words[r.start].start;
-            let (_, natural) = row(f, c.text, r.clone(), f.em, false);
-            let em = &(f.em * width / natural.max(1.0)).clamp(f.em * 0.62, f.em * 2.1);
-            let height = em * 0.93;
+            // As tight as it goes without running into the row above.
+            let (em, top, _) = next;
+            next = rows.peek().map_or(next, |r| measure(c, r));
+            let height = (em * 0.93).max(top + next.2 + f.em * 0.03);
             if age == 0 {
                 y += height * (1.0 - rise);
             }
@@ -58,7 +68,7 @@ pub fn ship(f: &Frame, c: &mut Canvas) {
                 break;
             }
             let old = if age == 0 { 0.0 } else { (age as f32 - 1.0 + rise) * 0.45 };
-            let (words, full) = row(f, c.text, r.clone(), *em, false);
+            let (words, full) = row(f, c.text, r.clone(), em, false);
             let left = f.center.x - full * 0.5;
             for p in &words {
                 let sw = &song.words[p.word];
@@ -88,10 +98,11 @@ pub fn ship(f: &Frame, c: &mut Canvas) {
                 let shaped = p.shaped.clone();
                 // It flies as one piece, so it turns about the middle of the word.
                 let pivot = vec2(left + p.text_x + shaped.width * em * 0.5, y - shaped.cap * 0.5 * em);
-                c.posed(&pose, pivot, *em, |c| c.word(&shaped, vec2(left + p.text_x, y), *em, |_, _| Some(Pose::still(ink))));
+                c.posed(&pose, pivot, em, |c| c.word(&shaped, vec2(left + p.text_x, y), em, |_, _| Some(Pose::still(ink))));
             }
             c.depth = 0.0;
             y -= height;
+            age += 1;
         }
     });
 }
@@ -258,7 +269,8 @@ pub fn wall(f: &Frame, c: &mut Canvas) {
             let mid = y + height * 0.5;
             let edge = 1.0 - smooth(((mid - f.center.y).abs() / reach - 0.45) / 0.5);
             if edge > 0.0 {
-                let (words, _) = row(f, c.text, r.clone(), em, false);
+                let (words, full) = row(f, c.text, r.clone(), em, false);
+                let left = left + if song.rtl { width - full } else { 0.0 };
                 for w in &words {
                     let sw = &song.words[w.word];
                     c.scope(w.word);

@@ -55,7 +55,7 @@ pub fn karaoke(f: &Frame, c: &mut Canvas) {
         for r in &blocks[l - lo] {
             let (words, full) = row(f, c.text, r.clone(), em, false);
             // The other voice sings from the other side.
-            let left = if song.lines[l].other_voice { left + max - full } else { left };
+            let left = if song.lines[l].other_voice != song.rtl { left + max - full } else { left };
             let hinge = vec2(left, y + height * 0.5);
             c.xf = old * Affine2::from_translation(hinge) * Affine2::from_angle(crooked) * Affine2::from_translation(-hinge);
             for w in &words {
@@ -78,8 +78,7 @@ pub fn karaoke(f: &Frame, c: &mut Canvas) {
                 let n = shaped.letters.len() as f32;
                 c.scope(w.word);
                 c.word(&shaped, vec2(left + w.text_x, y + height * 0.5 + shaped.cap * 0.5 * em), em, |i, _| {
-                    let i = if shaped.rtl { n - 1.0 - i as f32 } else { i as f32 };
-                    let crest = through * (n + 3.0) - 1.5 - i;
+                    let crest = through * (n + 3.0) - 1.5 - i as f32;
                     let swell = long * (-(crest / 1.5).powi(2)).exp();
                     let ink = ink.glow(swell * 0.8);
                     Some(Pose { shift: vec2(0.0, -up - 0.05 * swell), scale: 1.0 + 0.07 * swell, ..Pose::still(ink) })
@@ -188,7 +187,7 @@ pub fn solo(f: &Frame, c: &mut Canvas) {
         let sw = &song.words[i];
         let own = |k: usize| hash(i, 79 + k);
         let x = f.since(sw.start - 0.05);
-        let text = sw.text.trim_matches(|c: char| ",.;:\"()".contains(c));
+        let text = sw.text.trim_matches(|c: char| ",.;:\"()،؛，。、；：…「」『』（）《》".contains(c));
         let shaped = c.text.shape(f.font, if text.is_empty() { &sw.text } else { text });
         let em = (f.size.x * 0.7 / shaped.width.max(0.3)).min(f.em * 3.6);
         // Pushed out by the next word, or fading when nothing follows.

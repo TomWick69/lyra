@@ -80,9 +80,21 @@ pub struct Shaped {
     pub letters: Vec<Letter>,
     pub width: f32,
     pub cap: f32,
+    /// The furthest its letters reach above and below the baseline, accents and all. At least
+    /// from the baseline to the height of a capital.
+    pub top: f32,
+    pub low: f32,
     /// Letters connect (Arabic) or stack (Indic), so they should move together more.
     pub joined: bool,
     pub rtl: bool,
+}
+
+impl Shaped {
+    /// The place of the letter that is read `k`th, counted from the left, and the other way
+    /// round.
+    pub fn read(&self, k: usize) -> usize {
+        if self.rtl { self.letters.len() - 1 - k } else { k }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -119,6 +131,8 @@ pub struct Text {
     /// The same while another thread is looking through them.
     reading: Option<JoinHandle<fontdb::Database>>,
     fallback: QuickMap<char, Option<FontId>>,
+    /// Characters that Chinese and Japanese share look different in each.
+    chinese: bool,
     /// Words and whole lines, by font.
     shaped: Vec<ByText<Shaped>>,
     lines: Vec<ByText<Shaped>>,
@@ -150,6 +164,7 @@ impl Text {
             system: None,
             reading: None,
             fallback: QuickMap::default(),
+            chinese: false,
             shaped: Vec::new(),
             lines: Vec::new(),
             dotted: QuickMap::default(),
@@ -240,7 +255,8 @@ impl Text {
         }
         let mut found = (0..FACES.len() as FontId).find(|&f| self.has(f, c));
         if found.is_none() {
-            for name in FALLBACK {
+            let first: &[&str] = if self.chinese { &["Microsoft YaHei UI", "Microsoft JhengHei UI"] } else { &[] };
+            for &name in first.iter().chain(&FALLBACK) {
                 if !self.names.contains_key(name) {
                     let id = self.load_family(name, 600);
                     self.names.insert(name.into(), id);
@@ -289,12 +305,14 @@ impl Text {
         if rtl {
             words.reverse();
         }
-        let mut out = Shaped { letters: Vec::new(), width: 0.0, cap: words[0].cap, joined: false, rtl };
+        let mut out = Shaped { letters: Vec::new(), width: 0.0, joined: false, rtl, ..*words[0] };
         for (i, w) in words.iter().enumerate() {
             out.width += if i > 0 { SPACE } else { 0.0 };
             out.letters.extend(w.letters.iter().map(|l| Letter { x: l.x + out.width, ..l.clone() }));
             out.width += w.width;
             out.joined |= w.joined;
+            out.top = out.top.max(w.top);
+            out.low = out.low.max(w.low);
         }
         let s = Arc::new(out);
         keep(&mut self.lines, font, text, s.clone());
@@ -302,13 +320,17 @@ impl Text {
     }
 
     fn shape_new(&mut self, font: FontId, text: &str) -> Shaped {
+        // A word is not set in two typefaces for the sake of a letter or an accent.
+        let lacking = text.chars().find(|&c| c.is_alphabetic() && !self.has(font, c));
+        let other = lacking.and_then(|c| self.face_for(font, c)).filter(|&f| text.chars().all(|c| self.has(f, c)));
+        let base = other.unwrap_or(font);
         // Runs of characters that share a face.
         let mut runs: Vec<(FontId, String)> = Vec::new();
         for c in text.chars() {
-            let mark = matches!(c as u32, 0x300..=0x36f | 0x200c | 0x200d | 0xfe00..=0xfe0f | 0x900..=0x903 | 0x93a..=0x94f | 0x951..=0x957);
+            let mark = matches!(c as u32, 0x300..=0x36f | 0x200c | 0x200d | 0xfe00..=0xfe0f);
             let face = match runs.last() {
-                Some((f, _)) if mark && self.has(*f, c) => Some(*f),
-                _ => self.face_for(font, c),
+                Some((f, _)) if self.has(*f, c) && (mark || !self.has(base, c)) => Some(*f),
+                _ => self.face_for(base, c),
             };
             let Some(face) = face else { continue };
             match runs.last_mut() {
@@ -317,24 +339,41 @@ impl Text {
             }
         }
         let script = |r: std::ops::RangeInclusive<u32>| text.chars().any(|c| r.contains(&(c as u32)));
-        let arabic = script(0x600..=0x77f) || script(0xfb50..=0xfeff);
-        let rtl = arabic || script(0x590..=0x5ff);
-        let joined = arabic || script(0x900..=0xdff);
+        let rtl = text.contains(lyra_core::timing::is_rtl);
+        let joined = script(0x600..=0x77f) || script(0xfb50..=0xfefe) || script(0x900..=0xdff);
         let mut letters: Vec<Letter> = Vec::new();
         let mut x = 0.0;
+        let cap = {
+            let f = &self.faces[font as usize];
+            f.face.capital_height().map_or(0.7, |c| c as f32 * f.scale)
+        };
+        let (mut top, mut low) = (cap, 0.0f32);
         // Ligatures would make two letters move as one.
         let off = |tag: &[u8; 4]| rustybuzz::Feature::new(ttf_parser::Tag::from_bytes(tag), 0, ..);
         let features = if joined { vec![] } else { vec![off(b"liga"), off(b"clig"), off(b"dlig"), off(b"calt")] };
+        if rtl {
+            runs.reverse();
+        }
         for (id, s) in runs {
             let f = self.faces[id as usize].clone();
             let mut buf = rustybuzz::UnicodeBuffer::new();
             buf.push_str(&s);
             buf.guess_segment_properties();
+            // Brackets and marks from another typeface face the way the word is read.
+            if rtl && !s.contains(|c: char| c.is_ascii_alphanumeric()) {
+                buf.set_direction(rustybuzz::Direction::RightToLeft);
+            }
             let out = rustybuzz::shape(&f.face, &features, buf);
             let mut cluster = None;
             for (info, pos) in out.glyph_infos().iter().zip(out.glyph_positions()) {
                 let at = vec2(x + pos.x_offset as f32 * f.scale, -pos.y_offset as f32 * f.scale);
                 let adv = pos.x_advance as f32 * f.scale;
+                if s[info.cluster as usize..].starts_with(char::is_alphanumeric) {
+                    if let Some(b) = f.face.glyph_bounding_box(GlyphId(info.glyph_id as u16)) {
+                        top = top.max(b.y_max as f32 * f.scale - at.y);
+                        low = low.max(at.y - b.y_min as f32 * f.scale);
+                    }
+                }
                 let glyph = (Shape::Glyph(id, info.glyph_id as u16), at);
                 if cluster == Some(info.cluster) {
                     let l = letters.last_mut().unwrap();
@@ -352,9 +391,7 @@ impl Text {
                 g.1.x -= l.x;
             }
         }
-        let f = &self.faces[font as usize];
-        let cap = f.face.capital_height().map_or(0.7, |c| c as f32 * f.scale);
-        Shaped { letters, width: x, cap, joined, rtl }
+        Shaped { letters, width: x, cap, top, low, joined, rtl }
     }
 
     /// Where a shape is in the atlas, drawing it there first if needed.
@@ -421,8 +458,26 @@ impl Text {
         }
     }
 
+    /// Picks the typefaces that suit the language of a song.
+    pub fn read_language(&mut self, song: &lyra_core::Song) {
+        let words = song.words.iter().map(|w| w.text.as_str());
+        let (mut shared, mut kana) = (false, false);
+        for c in words.chain([song.title.as_str(), song.artist.as_str()]).flat_map(str::chars) {
+            shared |= matches!(c as u32, 0x3400..=0x9fff | 0x20000..=0x3ffff);
+            kana |= matches!(c as u32, 0x3040..=0x30ff);
+        }
+        if shared && self.chinese == kana {
+            self.chinese = !kana;
+            self.fallback.clear();
+            self.shaped.clear();
+            self.lines.clear();
+            self.dotted.clear();
+        }
+    }
+
     /// Draws a song's letters and icons in the background, before they are needed.
     pub fn warm(&mut self, song: &lyra_core::Song, fonts: &[FontId]) {
+        self.read_language(song);
         // Better to clear out old songs now than in the middle of this one.
         if self.pen.1 > self.side * 3 / 5 {
             self.atlas.clear();
@@ -813,6 +868,47 @@ mod tests {
         assert_eq!(s.letters.len(), 6);
         assert!(s.letters.windows(2).all(|w| w[1].x > w[0].x));
         assert!(s.width > 2.0 && s.width < 4.0);
+    }
+
+    #[test]
+    fn a_word_knows_how_far_it_reaches() {
+        let mut t = Text::new();
+        let (flat, tall, deep) = (t.shape(0, "Heron,"), t.shape(0, "École"), t.shape(0, "gypsy"));
+        // A comma does not count.
+        assert!((flat.top - flat.cap).abs() < 0.06 && flat.low < 0.03, "{} {}", flat.top, flat.low);
+        assert!(tall.top > tall.cap + 0.1 && deep.low > 0.15, "{} {}", tall.top, deep.low);
+        let line = t.line(0, "Heron, École gypsy");
+        assert_eq!((line.top, line.low), (tall.top, deep.low));
+    }
+
+    #[test]
+    fn a_word_is_set_in_one_typeface() {
+        let mut t = Text::new();
+        let faces = |s: &Shaped| s.letters.iter().flat_map(|l| &l.glyphs).map(|g| g.0).map(|s| if let Shape::Glyph(f, _) = s { f } else { 0 }).collect::<HashSet<_>>();
+        // The serif has no such o.
+        let serif = t.font("serif");
+        assert_eq!(faces(&t.shape(serif, "oi")), HashSet::from([serif]));
+        let s = t.shape(serif, "\u{1a1}i,");
+        assert!(s.letters.len() == 3 && faces(&s).len() == 1 && !faces(&s).contains(&serif));
+        // Where there is a typeface for them.
+        for word in ["\u{a17}\u{a3e}\u{a09}\u{a02}\u{a26}\u{a47}", "\u{bb5}\u{bbe}", "\u{0e01}\u{0e31}\u{0e1a}"] {
+            assert!(faces(&t.shape(0, word)).len() <= 1, "{word}");
+        }
+    }
+
+    #[test]
+    fn what_is_read_first_stands_on_the_right() {
+        let mut t = Text::new();
+        for word in ["\u{643}\u{62a}\u{628}!", "\u{5e9}\u{5dc}\u{5d5}\u{5dd}"] {
+            let s = t.shape(0, word);
+            // Not every computer has a typeface for it.
+            if s.letters.len() > 2 {
+                let x = |k: usize| s.letters[s.read(k)].x;
+                assert!(s.rtl && (1..s.letters.len()).all(|k| x(k) < x(k - 1)), "{word}");
+            }
+        }
+        let s = t.shape(0, "boat");
+        assert_eq!((s.read(0), s.read(3)), (0, 3));
     }
 
     #[test]

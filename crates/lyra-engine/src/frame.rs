@@ -179,20 +179,13 @@ fn card(f: &Frame, c: &mut Canvas, from: f64, to: f64) {
         let em = em.min(f.size.x * 0.8 / width.max(0.1));
         let half = (width * em * 0.5).max(1.0);
         let color = if delay > 0.0 { f.theme.secondary } else { f.theme.lyric };
-        let mut x = f.center.x - half;
-        let mut n = 0;
-        for w in text.split(' ') {
-            let s = c.text.shape(f.font, w);
-            c.word(&s, vec2(x, f.center.y + y), em, |i, lx| {
-                let mut p = mood.enter(n, i, f.since(from + delay + (n + i) as f64 * 0.028));
-                let u = (x + lx * em - f.center.x) / half;
-                let g = mood.leave(&mut p, n + i, u, f.since(to));
-                p.ink = p.ink.paint(color).blur((p.ink.blur * 0.07 + g * 0.05) * em);
-                Some(p)
-            });
-            n += s.letters.len();
-            x += (s.width + 0.26) * em;
-        }
+        let line = c.text.line(f.font, text);
+        c.word(&line, vec2(f.center.x - half, f.center.y + y), em, |i, x| {
+            let mut p = mood.enter(0, i, f.since(from + delay + i as f64 * 0.028));
+            let g = mood.leave(&mut p, i, x * em / half - 1.0, f.since(to));
+            p.ink = p.ink.paint(color).blur((p.ink.blur * 0.07 + g * 0.05) * em);
+            Some(p)
+        });
     }
 }
 

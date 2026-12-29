@@ -89,8 +89,10 @@ pub fn marquee(f: &Frame, c: &mut Canvas) {
         stops.push((t + 5.0, x + f.size.x * 1.4));
     }
     let (scroll, speed) = glide(&stops, f.t);
+    // What is read from right to left runs the other way.
+    let dir = if song.rtl { -1.0 } else { 1.0 };
     // It is pulled by its feet.
-    let slant = lean((speed / em * 0.036).clamp(-0.4, 0.4));
+    let slant = lean((speed / em * 0.036).clamp(-0.4, 0.4) * dir);
     let line_now = words[now].line;
     let begin = |l: usize| song.lines[l].start - 0.3;
     let slope: f32 = chase(line_now, |l| (hash(l, 640) - 0.5) * 0.12, |l| if l == 0 { 1.0 } else { smooth(f.since(begin(l)) / 0.9) });
@@ -104,6 +106,7 @@ pub fn marquee(f: &Frame, c: &mut Canvas) {
         let shown = smooth(f.since(begin(0)) / 0.4) * (1.0 - smooth(f.since(song.end() + 1.5) / 0.8));
         for (row, way) in [-1.0f32, 1.0].into_iter().enumerate() {
             let y = mid.y + way * f.em * 1.55;
+            let on = -way * dir;
             c.cut(y - small * 0.75, y + small * 0.75, |c| {
                 for l in line_now.saturating_sub(1)..(line_now + 2).min(song.lines.len()) {
                     let come = spring(f.since(begin(l) - 0.04 * row as f64), 130.0, 20.0);
@@ -114,7 +117,7 @@ pub fn marquee(f: &Frame, c: &mut Canvas) {
                     let text = song.line_text(l);
                     let line = c.text.line(f.font, &text);
                     let every = (line.width + 1.5) * small;
-                    let drift = ((f.wall * 0.42) as f32 % 4096.0 * small * -way + scroll * 0.0).rem_euclid(every);
+                    let drift = ((f.wall * 0.42) as f32 % 4096.0 * small * on).rem_euclid(every);
                     let ink = Ink::new(f.theme.secondary).alpha(0.85 * shown).hollow(1.0);
                     let base = y + (way * (1.0 - come) - way * go) * small * 1.5 + line.cap * 0.5 * small;
                     let copies = (f.size.x * 1.15 / every).ceil() as usize + 2;
@@ -123,7 +126,7 @@ pub fn marquee(f: &Frame, c: &mut Canvas) {
                         c.scope(610_000 + ((l * 2 + row) * 64 + k) * 512);
                         c.word(&line, vec2(x, base), small, |_, _| Some(Pose::still(ink)));
                         c.scope(610_000 + ((l * 2 + row) * 64 + k) * 512 + 511);
-                        star(c, vec2(x + every - small * 0.75, y + base - y - line.cap * 0.5 * small), small * 0.6, f.wall as f32 % 1000.0 * way, Ink::new(f.theme.highlight).alpha(0.8 * shown));
+                        star(c, vec2(x + every - small * 0.75, y + base - y - line.cap * 0.5 * small), small * 0.6, f.wall as f32 % 1000.0 * -on, Ink::new(f.theme.highlight).alpha(0.8 * shown));
                     }
                 }
             });
@@ -131,12 +134,13 @@ pub fn marquee(f: &Frame, c: &mut Canvas) {
         c.with(about(slant), |c| {
             for i in lo..=hi {
                 let (x, w) = strip[i - lo];
-                let left = mid.x + x - scroll;
+                let place = |along: f32| mid.x + (x + along - scroll) * dir;
+                let left = place(0.0).min(place(w));
                 // Between two lines, a star that rolls along.
                 if i < hi && words[i + 1].line != words[i].line {
-                    let at = vec2(left + w + 0.875 * em, mid.y);
+                    let at = vec2(place(w + 0.875 * em), mid.y);
                     c.scope(600_000 + i);
-                    star(c, at, em * 0.62, (x - scroll) / (em * 0.9), Ink::new(f.theme.highlight));
+                    star(c, at, em * 0.62, (x - scroll) / (em * 0.9) * dir, Ink::new(f.theme.highlight));
                 }
                 if left > f.size.x * 1.1 || left + w < f.size.x * -0.1 {
                     continue;
@@ -154,8 +158,8 @@ pub fn marquee(f: &Frame, c: &mut Canvas) {
                         turn: 0.3 * kick * (hash(i, 641) - 0.5),
                         ..Pose::still(Ink::new(f.theme.secondary).alpha(lerp(0.45, past, on)))
                     };
-                    c.icon(ic, vec2(at.x + em * 0.42, mid.y), em * 0.86, &pose);
-                    at.x += em;
+                    c.icon(ic, vec2(place(em * 0.42), mid.y), em * 0.86, &pose);
+                    at.x += if song.rtl { 0.0 } else { em };
                 } else {
                     c.skip(1);
                 }
@@ -182,8 +186,8 @@ struct Block {
 }
 
 struct Bar {
-    top: f32,
-    height: f32,
+    base: f32,
+    em: f32,
     width: f32,
     /// The word, its place from the left end of the row, and its width.
     words: Vec<(usize, Arc<Shaped>, f32, f32)>,
@@ -236,7 +240,9 @@ fn block(f: &Frame, c: &mut Canvas, font: FontId, p: &Phrase, whole: bool) -> Bl
         }
         // Natural widths at this height, and how much of the row each word claims.
         let shaped: Vec<_> = range.clone().map(|i| c.text.shape(font, &words[i].text.to_uppercase())).collect();
-        let em = h / shaped[0].cap.max(0.1);
+        // The letters fill the row, with the signs that some have above or below them.
+        let (over, under) = reach(&shaped);
+        let em = h / (over + under).max(0.1);
         let claim: Vec<f32> = range.clone().zip(&shaped).map(|(i, s)| s.width * (0.5 * came(i) + 1.25 * lead(i)).max(0.0)).collect();
         let total = claim.iter().sum::<f32>().max(0.001);
         let natural: f32 = range.clone().zip(&shaped).map(|(i, s)| s.width * came(i) * em).sum();
@@ -254,8 +260,13 @@ fn block(f: &Frame, c: &mut Canvas, font: FontId, p: &Phrase, whole: bool) -> Bl
             placed.push((i, s, x, w));
             x += w;
         }
+        if placed.iter().any(|w| w.1.rtl) {
+            for (_, _, x, w) in &mut placed {
+                *x = width - *x - *w;
+            }
+        }
         size.x = size.x.max(width);
-        rows.push(Bar { top, height: h, width, words: placed });
+        rows.push(Bar { base: top + h - under * em, em, width, words: placed });
     }
     Block { size, rows }
 }
@@ -345,15 +356,15 @@ pub fn stretch(f: &Frame, c: &mut Canvas) {
                 let through = f.since(sw.start) / long.max(0.15) * (count + 1.0) - 1.0;
                 let force = if s.joined { 0.0 } else { 0.7 * hot * smooth((long - 0.12) / 0.5) };
                 let swell = |k: usize| force * (-((k as f32 - through) / 1.3).powi(2)).exp();
-                let sum: f32 = s.letters.iter().enumerate().map(|(k, l)| l.w * (1.0 + swell(k))).sum();
+                let sum: f32 = s.letters.iter().enumerate().map(|(k, l)| l.w * (1.0 + swell(s.read(k)))).sum();
                 let color = f.theme.secondary.mix(if sw.emphasis { f.theme.highlight } else { f.theme.lyric }, 0.42 + 0.58 * hot);
                 let ink = Ink::new(color).alpha(smooth(sung / 0.05) * fade);
-                let em = bar.height / s.cap.max(0.1);
-                let at = vec2(slide + (x - bar.width * 0.5) * narrow, bar.top + bar.height);
+                let em = bar.em;
+                let at = vec2(slide + (x - bar.width * 0.5) * narrow, bar.base);
                 let mut edge = at.x;
                 c.with(place, |c| {
                     c.word(s, at, em, |k, lx| {
-                        let l = &s.letters[k];
+                        let l = &s.letters[s.read(k)];
                         let w = width * l.w * (1.0 + swell(k)) / sum.max(0.001);
                         let wide = (w / (l.w * em).max(0.01)).clamp(0.01, 40.0);
                         let shift = (edge + w * 0.5 - (at.x + (lx + l.w * 0.5) * em)) / em;
@@ -485,8 +496,9 @@ pub fn cylinder(f: &Frame, c: &mut Canvas) {
         let mut stops: Vec<(f64, f32)> = placed.iter().map(|w| (mark(&song.words[w.word]), place(w))).collect();
         // It is already turning when its line comes, and goes on after it, slowly.
         let (a, b) = (stops[0], stops[stops.len() - 1]);
-        stops.insert(0, (a.0 - 2.4, a.1 - em * 2.6));
-        stops.push((b.0 + 4.0, b.1 + em * 2.6));
+        let on = em * if song.rtl { -2.6 } else { 2.6 };
+        stops.insert(0, (a.0 - 2.4, a.1 - on));
+        stops.push((b.0 + 4.0, b.1 + on));
         let scroll = glide(&stops, f.t).0;
         for (n, w) in placed.iter().enumerate() {
             for (i, letter) in w.shaped.letters.iter().enumerate() {
@@ -509,7 +521,7 @@ pub fn cylinder(f: &Frame, c: &mut Canvas) {
                 let sw = &song.words[t.word];
                 let shaped = c.text.shape(f.font, &sw.text);
                 let letter = &shaped.letters[t.letter];
-                let (on, kick) = sung(f, sw, t.letter, shaped.letters.len());
+                let (on, kick) = sung(f, sw, shaped.read(t.letter), shaped.letters.len());
                 let facing = t.angle.cos();
                 let main = t.copy == 0 && t.angle.abs() < 1.7;
                 let on = if main { on } else { 0.0 };
@@ -551,22 +563,26 @@ pub fn reveal(f: &Frame, c: &mut Canvas) {
         for r in &p.rows {
             em = fit(f, c.text, r.clone(), em, f.icons, room);
         }
-        let height = em * 1.06;
+        // Room for all that the letters have above and below them.
+        let words = c.text.line(font, &song.words[p.words()].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "));
+        let (top, low) = (words.top.max(0.87) + 0.03, words.low.max(0.27) + 0.03);
+        let height = em * (top + low - 0.03).max(1.06);
         let rows = p.rows.len();
         // Some phrases step to the right row by row, as a poem would.
         let step = if own(1) < 0.4 { em * 0.55 } else { 0.0 };
         // The next phrase pushes it out from the left, where that one begins. Otherwise it
         // may go from either end.
         let pushed = song.phrases.get(id + 1).is_some_and(|n| n.start - p.leave < 0.03);
-        let backwards = !pushed && side < 0.0;
+        let backwards = if pushed { song.rtl } else { side < 0.0 };
         for (n, r) in p.rows.iter().enumerate() {
             let (words, full) = row(f, c.text, r.clone(), em, f.icons);
             // The last row stands above the rule.
             let base = f.center.y + f.em * 0.42 - (rows - 1 - n) as f32 * height;
-            let x0 = left + (step * n as f32).min(room - full);
+            let x0 = (step * n as f32).min(room - full);
+            let x0 = left + if song.rtl { room - full - x0 } else { x0 };
             let rest = |x: f32| if x <= 0.0 { 1.0 } else { (-x * 8.5).exp() * (1.0 + x * 2.0) };
             let going = f.since(p.leave - 0.2) - n as f32 * 0.03;
-            c.cut(base - em * 0.9, base + em * 0.3, |c| {
+            c.cut(base - em * top, base + em * low, |c| {
                 for w in &words {
                     let sw = &song.words[w.word];
                     let x = f.since(sw.start - 0.17);
@@ -579,7 +595,7 @@ pub fn reveal(f: &Frame, c: &mut Canvas) {
                         let come = rest(x);
                         let g = 1.0 - rest(going - 0.09 * if backwards { 1.0 - along } else { along });
                         Pose {
-                            shift: vec2(-0.05 * side * come, 1.25 * (come - g)),
+                            shift: vec2(-0.05 * side * come, (top + low + 0.05) * (come - g)),
                             turn: 0.2 * side * come * lerp(0.6, 1.4, hash(w.word * 41 + k, 675)),
                             skew: side * (0.34 * (g * 1.6).min(1.0) - 0.25 * come),
                             ..Pose::still(ink)

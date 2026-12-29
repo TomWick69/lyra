@@ -115,6 +115,14 @@ pub struct Placed {
     pub shaped: Arc<Shaped>,
 }
 
+impl Placed {
+    /// How far along the word a place is, or where that is, as a part of its width: from the
+    /// end where it is read first.
+    pub fn along(&self, part: f32) -> f32 {
+        if self.shaped.rtl { 1.0 - part } else { part }
+    }
+}
+
 pub const ICON: f32 = 0.98;
 
 /// Lays words out in a row. Returns them with the row's width.
@@ -155,6 +163,12 @@ pub fn row(f: &Frame, text: &mut Text, words: Range<usize>, em: f32, icons: bool
         }
     }
     (out, x)
+}
+
+/// How far words reach above and below their baseline, in ems. In some scripts that is much
+/// further than in Latin.
+pub fn reach<'a>(words: impl IntoIterator<Item = &'a Arc<Shaped>>) -> (f32, f32) {
+    words.into_iter().fold((0.0, 0.0), |(top, low), s| (s.top.max(top), s.low.max(low)))
 }
 
 /// A line's words, wrapped to `max` pixels.

@@ -83,10 +83,13 @@ function Coloured($i, $x0, $y0, $x1, $y1) {
 
 # A song, its cover, and lyrics of its own, so nothing is fetched.
 New-Item -ItemType Directory -Force "$env:APPDATA/Lyra/lyrics" | Out-Null
-Copy-Item "$here/Lyra - Paper Boats.lrc" "$env:APPDATA/Lyra/lyrics/"
+Copy-Item "$here/*.lrc" "$env:APPDATA/Lyra/lyrics/"
 Copy-Item "$Bin/examples/fake_player.exe" "$Bin/Spotify.exe" -Force
 $env:COVER = "$here/cover.png"
-$music = Start-Process "$Bin/Spotify.exe" -ArgumentList '"Paper Boats"', 'Lyra', '47', '0' -PassThru -RedirectStandardOutput "$Out/player.txt" -RedirectStandardError "$Out/player-errors.txt" -WindowStyle Hidden
+function Play($title, $length, $from) {
+  Start-Process "$Bin/Spotify.exe" -ArgumentList "`"$title`"", 'Lyra', $length, $from -PassThru -RedirectStandardOutput "$Out/player.txt" -RedirectStandardError "$Out/player-errors.txt" -WindowStyle Hidden
+}
+$music = Play 'Paper Boats' 47 0
 $clicks = "$Out/clicks.txt"
 $under = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$here/target.ps1`"", '-Out', "`"$clicks`"" -PassThru -WindowStyle Hidden
 Start-Sleep 4
@@ -201,9 +204,22 @@ Check 'with a picture of its own' ((Coloured $i ($w*0.6) ($h*0.6) ($w*0.95) ($h*
 [W]::SetCursorPos(300, 300) | Out-Null; [W]::mouse_event(1, 60, 60, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200; [W]::mouse_event(1, 60, 60, 0, [IntPtr]::Zero)
 Start-Sleep 3
 Check 'moving the mouse ends it' $a.HasExited
+Get-ChildItem $Out/*.txt | ForEach-Object { "--- $($_.Name)"; Get-Content $_ }
+
+# A line in each of many scripts, in the typefaces that come with Windows. Whether they
+# are written right is for someone to see.
+foreach ($k in @('wall', 14), @('wall', 38), @('codestyle', 24)) {
+  Stop-Process -Id $music.Id -Force; Start-Sleep 1
+  Change { param($s) $s.style = $k[0] }
+  $music = Play 'Many Voices' 60 $k[1]
+  $a = Start-Process $lyra -ArgumentList '--tray' -PassThru
+  Start-Sleep 6
+  $i = Shot "9-voices-$($k[0])-$($k[1])"
+  Check "many scripts, $($k[0]) at $($k[1]) s" ((Coloured $i ($w*0.15) ($h*0.1) ($w*0.85) ($h*0.9)) -gt 1000)
+  Stop-Process -Id $a.Id -Force
+}
 
 Stop-Process -Id $music.Id, $under.Id -Force -ErrorAction SilentlyContinue
-Get-ChildItem $Out/*.txt | ForEach-Object { "--- $($_.Name)"; Get-Content $_ }
 if ($Inline) {
   foreach ($f in Get-ChildItem $Out/*.png) {
     $i = [System.Drawing.Image]::FromFile($f.FullName)

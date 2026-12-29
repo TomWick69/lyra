@@ -65,7 +65,8 @@ impl Lent<'_> {
         let em = w.em;
         let r = em * 0.027;
         let dots = c.text.dots(f.font, w.text, 0.056);
-        let width = c.text.shape(f.font, w.text).width.max(0.1);
+        let shaped = c.text.shape(f.font, w.text);
+        let width = shaped.width.max(0.1);
         let x = f.since(w.at);
         let glint = (-x.max(0.0) * 2.2).exp() * smooth((x + 0.1) / 0.1);
         let color = f.theme.lyric.mix(Rgb::WHITE, 0.45 * glint);
@@ -79,7 +80,7 @@ impl Lent<'_> {
         c.scope(w.id);
         for (k, d) in dots.iter().enumerate() {
             let own = &whims[k % whims.len()];
-            let across = d.x / width;
+            let across = if shaped.rtl { 1.0 - d.x / width } else { d.x / width };
             // Snaps into place as the word is sung.
             let come = in_out(coming - across * 0.1 - own.comes);
             let end = if side < 0.0 { across } else { 1.0 - across };
@@ -111,12 +112,15 @@ impl Lent<'_> {
         if let Some(leave) = title_leaves(song).filter(|t| f.t < t + 0.75) {
             let wide = c.measure(f.font, &song.title);
             let em = em.min(f.size.x * 0.84 / wide.max(0.1));
-            let mut x = middle.x - wide * em * 0.5;
+            let rtl = c.text.line(f.font, &song.title).rtl;
+            let mut x = 0.0;
             for (i, text) in song.title.split(' ').enumerate() {
                 let at = 0.9 + i as f64 * 0.14;
-                let w = Spelled { id: 700_000 + i, text, origin: vec2(x, middle.y + em * 0.3), em, at, leave, phrase: 77, pose: Affine2::IDENTITY };
+                let w = c.measure(f.font, text);
+                let left = middle.x + (if rtl { wide - x - w } else { x } - wide * 0.5) * em;
+                let w = Spelled { id: 700_000 + i, text, origin: vec2(left, middle.y + em * 0.3), em, at, leave, phrase: 77, pose: Affine2::IDENTITY };
                 self.word(f, c, &w);
-                x += (c.measure(f.font, text) + SPACE) * em;
+                x += c.measure(f.font, text) + SPACE;
             }
             let shown = smooth(f.since(1.5) / 0.4) * (1.0 - smooth(f.since(leave) / 0.3));
             c.scope(709_000);
