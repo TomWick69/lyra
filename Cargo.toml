@@ -5,6 +5,7 @@ members = ["crates/lyra-core", "crates/lyra-engine", "crates/lyra-app"]
 [workspace.package]
 version = "0.5.0"
 edition = "2021"
+license = "GPL-3.0-or-later"
 
 # Dependencies are optimised even in debug builds, or the animation preview crawls.
 [profile.dev]

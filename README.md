@@ -96,3 +96,11 @@ The Portfolio styles are Lyra's own takes on ideas from kinetic type on the web:
 Lyrics timed by hand come from the volunteers of the [AMLL TTML Database](https://github.com/amll-dev/amll-ttml-db), who give their work away under CC0. The clock's glass is modelled on the Liquid Glass of macOS.
 
 Icons are [Phosphor](https://phosphoricons.com) (MIT). The typefaces are under the SIL Open Font License. Both licences are in `assets/licenses`.
+
+## License
+
+Copyright (C) 2026 TomWick69
+
+Lyra is free and open source software under the [GNU General Public License](LICENSE), version 3 or, at your option, any later version. You may use, change and share it. If you pass on Lyra or something built from it, changed or not, it has to stay under the same license, with its source code available. It comes without any warranty.
+
+The icons, typefaces and libraries in it keep their own licenses.
